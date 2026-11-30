@@ -206,29 +206,16 @@
      * =========================================================================
      * 0. CẤU HÌNH CLOUD DATABASE (FIREBASE FIRESTORE MIỄN PHÍ)
      * =========================================================================
-     * Nếu bạn đăng web lên GitHub Pages và muốn tất cả mọi người đăng nhập được
-     * từ mọi thiết bị (máy tính + điện thoại), hãy dán cấu hình Firebase của bạn
-     * vào biến DEFAULT_FIREBASE_CONFIG bên dưới (hoặc dán trực tiếp trên giao diện web).
      */
     const DEFAULT_FIREBASE_CONFIG = {
-  apiKey: "AIzaSyAZsDBdhVeVzXD5kF9cEJ-2MMFtaHWjY8U",
-  authDomain: "otthornlu.firebaseapp.com",
-  projectId: "otthornlu",
-  storageBucket: "otthornlu.firebasestorage.app",
-  messagingSenderId: "839299364788",
-  appId: "1:839299364788:web:de57213a5fd89baab4e4e1",
-  measurementId: "G-G5FCNTJ575"
-};
-    /* Ví dụ cấu hình Firebase (lấy miễn phí tại console.firebase.google.com):
-    const DEFAULT_FIREBASE_CONFIG = {
-      apiKey: "AIzaSy...",
-      authDomain: "ten-du-an.firebaseapp.com",
-      projectId: "ten-du-an",
-      storageBucket: "ten-du-an.appspot.com",
-      messagingSenderId: "123456789",
-      appId: "1:123456789:web:abcdef"
+      apiKey: "AIzaSyAZsDBdhVeVzXD5kF9cEJ-2MMFtaHWjY8U",
+      authDomain: "otthornlu.firebaseapp.com",
+      projectId: "otthornlu",
+      storageBucket: "otthornlu.firebasestorage.app",
+      messagingSenderId: "839299364788",
+      appId: "1:839299364788:web:de57213a5fd89baab4e4e1",
+      measurementId: "G-G5FCNTJ575"
     };
-    */
 
     const LOCAL_STORAGE_KEYS = {
       ACCOUNTS: 'otthornlu_accounts_v2',
@@ -278,18 +265,15 @@
     }
 
     function resolveFirebaseConfig() {
-      // 1. Môi trường sandbox có sẵn __firebase_config
       if (typeof __firebase_config !== 'undefined' && __firebase_config) {
         const parsed = parseFirebaseConfigSnippet(__firebase_config);
         if (parsed) return parsed;
       }
 
-      // 2. Cấu hình gắn sẵn trong code (DEFAULT_FIREBASE_CONFIG)
       if (DEFAULT_FIREBASE_CONFIG && DEFAULT_FIREBASE_CONFIG.apiKey && DEFAULT_FIREBASE_CONFIG.projectId) {
         return DEFAULT_FIREBASE_CONFIG;
       }
 
-      // 3. Cấu hình truyền qua URL (?cfg=...) khi chia sẻ link cho bạn bè
       try {
         const params = new URLSearchParams(window.location.search);
         const cfgParam = params.get('cfg');
@@ -301,11 +285,8 @@
             return parsedUrlCfg;
           }
         }
-      } catch (e) {
-        console.warn('Không đọc được tham số cfg từ URL:', e);
-      }
+      } catch (e) {}
 
-      // 4. Cấu hình người dùng đã dán trên giao diện web
       try {
         const savedCfg = localStorage.getItem(LOCAL_STORAGE_KEYS.CUSTOM_FB);
         if (savedCfg) {
@@ -520,6 +501,7 @@
         activeTab: 'file',
         fileName: '',
         rawPastedText: '',
+        rawHtml: '',
         deckTitle: '',
         deckCategory: 'Đề tải từ Word',
         deckDescription: '',
@@ -540,7 +522,7 @@
 
     /**
      * =========================================================================
-     * 3. CÁC HÀM TIỆN ÍCH CỐT LÕI (UTILS)
+     * 3. CÁC HÀM TIỆN ÍCH CỐ BẢN (UTILS)
      * =========================================================================
      */
     function escapeHtml(str) {
@@ -707,7 +689,6 @@
 
       if (state.auth.cloudConnected && state.auth.allCloudDecks.length > 0) {
         const cloudDecksForUser = state.auth.allCloudDecks.filter((d) => d.accountId === acc.accountId);
-        // Hợp nhất cả bộ đề local của tài khoản này nếu chưa kịp đẩy lên cloud
         const cloudIds = new Set(cloudDecksForUser.map((d) => d.id));
         const allLocalDecks = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.DECKS) || '[]');
         const unsyncedLocal = allLocalDecks.filter(
@@ -738,7 +719,6 @@
 
     function loadAppData() {
       try {
-        // Migrate dữ liệu cũ v1 nếu có
         const oldAccounts = JSON.parse(localStorage.getItem('otthornlu_accounts_v1') || '{}');
         const savedAccounts = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.ACCOUNTS) || '{}');
         state.auth.accountsMap = { ...oldAccounts, ...savedAccounts };
@@ -858,7 +838,6 @@
       detachFirestoreListeners();
       state.auth.isSyncing = true;
 
-      // 1. Lắng nghe danh sách tài khoản trên Cloud
       const accountsCol = collection(db, 'artifacts', appId, 'public', 'data', 'accounts');
       unsubAccountsListener = onSnapshot(
         accountsCol,
@@ -881,7 +860,6 @@
         }
       );
 
-      // 2. Lắng nghe danh sách bộ đề trên Cloud
       const decksCol = collection(db, 'artifacts', appId, 'public', 'data', 'account_decks');
       unsubDecksListener = onSnapshot(
         decksCol,
@@ -911,7 +889,6 @@
         }
       );
 
-      // 3. Lắng nghe điểm số trên Cloud
       const statsCol = collection(db, 'artifacts', appId, 'public', 'data', 'account_stats');
       unsubStatsListener = onSnapshot(
         statsCol,
@@ -1286,7 +1263,6 @@
       renderAuthModal();
 
       try {
-        // Đảm bảo Firebase đã sẵn sàng nếu có cấu hình
         await initFirebaseAndAuth();
 
         if (isRegister) {
@@ -1376,7 +1352,6 @@
             'success'
           );
         } else {
-          // ĐĂNG NHẬP
           let accountRecord = state.auth.accountsMap[usernameKey] || null;
 
           if (!accountRecord && db && state.auth.firebaseUser) {
@@ -1446,15 +1421,8 @@
           </div>
 
           <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            Khi đăng web lên GitHub Pages, dữ liệu mặc định lưu ở từng trình duyệt. Dán cấu hình <strong>Firebase Firestore (miễn phí 100%)</strong> vào đây để tài khoản và bộ đề tự động đồng bộ trên mọi thiết bị (máy tính + điện thoại):
+            Dán cấu hình <strong>Firebase Firestore (miễn phí 100%)</strong> vào đây để tài khoản và bộ đề tự động đồng bộ trên mọi thiết bị (máy tính + điện thoại):
           </p>
-
-          <ol class="text-[11px] text-slate-600 dark:text-slate-300 space-y-1 bg-slate-50 dark:bg-slate-800/70 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 list-decimal list-inside">
-            <li>Vào <strong>console.firebase.google.com</strong> → Tạo dự án miễn phí.</li>
-            <li>Vào <strong>Build → Authentication → Sign-in method</strong> → Bật <strong>Anonymous (Ẩn danh)</strong>.</li>
-            <li>Vào <strong>Build → Firestore Database</strong> → Tạo database (chọn chế độ <strong>Test mode</strong>).</li>
-            <li>Vào <strong>Project Settings (bánh răng)</strong> → Thêm ứng dụng Web (<code>&lt;/&gt;</code>) → Copy đoạn <code>firebaseConfig</code> dán vào ô dưới:</li>
-          </ol>
 
           <div>
             <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Dán đoạn firebaseConfig vào đây:</label>
@@ -1527,7 +1495,6 @@
       showToast('Đang kết nối tới Firebase Cloud...', 'info');
       const ok = await initFirebaseAndAuth(true);
       if (ok) {
-        // Nếu đang đăng nhập sẵn tài khoản local, tự động đẩy tài khoản và bài học lên Cloud luôn
         const acc = state.auth.currentAccount;
         if (acc && db && state.auth.firebaseUser) {
           const accRecord = state.auth.accountsMap[acc.usernameKey];
@@ -1663,7 +1630,6 @@
             </div>
           </div>
 
-          <!-- Transfer / Backup Account Box -->
           <div class="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
             <div class="text-xs font-extrabold text-slate-800 dark:text-slate-100">
               📲 Chuyển tài khoản &amp; bài học sang máy khác
@@ -2935,7 +2901,7 @@
 
     /**
      * =========================================================================
-     * 11. BỘ PHÂN TÍCH ĐỀ THI WORD (.DOCX) & VĂN BẢN THÔNG MINH (FSM 3 GIAI ĐOẠN)
+     * 11. BỘ PHÂN TÍCH ĐỀ THI WORD (.DOCX) & VĂN BẢN THÔNG MINH (FSM TÁCH SẠCH GIẢI THÍCH)
      * =========================================================================
      */
     function openWordImportView() {
@@ -3000,6 +2966,7 @@
       try {
         if (/\.txt$/i.test(name)) {
           const text = await file.text();
+          state.wordImport.rawHtml = '';
           state.wordImport.rawPastedText = text;
           runWordFsmParser({ plainText: text, html: '' });
           return;
@@ -3016,10 +2983,11 @@
           window.mammoth.extractRawText({ arrayBuffer })
         ]);
 
+        state.wordImport.rawHtml = htmlResult.value || '';
         state.wordImport.rawPastedText = rawResult.value || '';
         runWordFsmParser({
-          html: htmlResult.value || '',
-          plainText: rawResult.value || ''
+          html: state.wordImport.rawHtml,
+          plainText: state.wordImport.rawPastedText
         });
       } catch (err) {
         console.error('Lỗi đọc file Word:', err);
@@ -3030,6 +2998,7 @@
     function processDirectPastedTextInWordView() {
       const ta = document.getElementById('wordDirectPasteTextarea');
       const text = ta ? ta.value : state.wordImport.rawPastedText;
+      state.wordImport.rawHtml = '';
       state.wordImport.rawPastedText = text;
       if (!text || !text.trim()) {
         showToast('Vui lòng dán nội dung câu hỏi trước khi phân tích!', 'warning');
@@ -3043,8 +3012,11 @@
 
     function toggleWordParserOption(optKey) {
       state.wordImport[optKey] = !state.wordImport[optKey];
-      if (state.wordImport.rawPastedText) {
-        runWordFsmParser({ plainText: state.wordImport.rawPastedText, html: '' });
+      if (state.wordImport.rawHtml || state.wordImport.rawPastedText) {
+        runWordFsmParser({
+          html: state.wordImport.rawHtml || '',
+          plainText: state.wordImport.rawPastedText || ''
+        });
       } else {
         render();
       }
@@ -3088,6 +3060,56 @@
       return false;
     }
 
+    /**
+     * Tách triệt để phần Đáp án / Giải thích nếu bị dính cùng dòng với nội dung phương án (đặc biệt phương án cuối D)
+     */
+    function extractTrailingAnswerAndExplanation(rawOptionText) {
+      let cleanOption = String(rawOptionText || '').trim();
+      let extractedAnswer = -1;
+      let extractedExplanation = '';
+
+      if (!cleanOption) {
+        return { cleanOption, extractedAnswer, extractedExplanation };
+      }
+
+      // 1. Trường hợp dính "Đáp án: X" (kèm hoặc không kèm "Giải thích: ...") ở cuối đáp án
+      // Ví dụ: "Thành phố Hồ Chí Minh. Đáp án: B. Giải thích: Vì..." hoặc "Thành phố Hồ Chí Minh (Đáp án: B)"
+      const ansAndExpRegex = /^(.*?)(?:[\.\;\|\-\–\—\(\[\s]|(?<=[\.\?\!\)])\s*)(?:Đáp án(?:\s*(?:đúng|là))?|ĐA|Answer|Key)\s*[\:\-\=\.]?\s*([A-D])\b(.*)$/i;
+      const ansMatch = cleanOption.match(ansAndExpRegex);
+      if (ansMatch && ansMatch[1].trim()) {
+        cleanOption = ansMatch[1].replace(/[\(\[\-\–\—\|]+$/, '').trim();
+        extractedAnswer = LETTERS.indexOf(ansMatch[2].toUpperCase());
+
+        let restAfterAns = (ansMatch[3] || '').trim();
+        restAfterAns = restAfterAns
+          .replace(/^[\)\]\.\-\–\—\:\|\s]+/, '')
+          .replace(/^(?:Giải thích(?:\s*(?:chi tiết|đáp án|thêm))?|Lời giải(?:\s*(?:chi tiết|tham khảo))?|Hướng dẫn(?:\s*giải)?|HDG?|Ghi chú|Chú thích|Căn cứ|Explanation)\s*[\:\.\-\)]*\s*/i, '')
+          .replace(/[\)\]]+$/, '')
+          .trim();
+
+        if (restAfterAns) {
+          extractedExplanation = restAfterAns;
+        }
+        return { cleanOption, extractedAnswer, extractedExplanation };
+      }
+
+      // 2. Trường hợp dính "Giải thích:" / "Lời giải:" / "Hướng dẫn:" / "Ghi chú:" ở cuối đáp án
+      // Hỗ trợ cả có dấu cách lẫn không có dấu cách sau dấu chấm/ngoặc (VD: "D. Hà Nội.Giải thích: ...")
+      const expInlineRegex = /^(.*?)(?:[\.\;\|\-\–\—\(\[\>\=\→\⇒]|\s+)\s*(?:Giải thích(?:\s*(?:chi tiết|đáp án|thêm|câu\s*\d+))?|Lời giải(?:\s*(?:chi tiết|tham khảo))?|Hướng dẫn(?:\s*giải)?|HDG?|Ghi chú|Chú thích|Lưu ý|Căn cứ(?:\s*pháp lý)?|Phân tích|Explanation|Note)\s*[\:\.\-\)]\s*(.+)$/i;
+      const expMatch = cleanOption.match(expInlineRegex);
+      if (expMatch && expMatch[1].trim()) {
+        cleanOption = expMatch[1].replace(/[\(\[\-\–\—\|\>\=\→\⇒]+$/, '').trim();
+        let expText = (expMatch[2] || '').trim();
+        // Nếu kết thúc bằng ngoặc đóng của cặp "(Giải thích: ...)" thì bỏ ngoặc thừa
+        if (/\($/.test(expMatch[1]) && expText.endsWith(')')) {
+          expText = expText.slice(0, -1).trim();
+        }
+        extractedExplanation = expText;
+      }
+
+      return { cleanOption, extractedAnswer, extractedExplanation };
+    }
+
     function parseVietnameseExamFSM({ html = '', plainText = '', filterHeaders = true, detectBold = true }) {
       const answerKeyMap = {};
       const lines = [];
@@ -3096,6 +3118,7 @@
       if (html && typeof DOMParser !== 'undefined') {
         const docParser = new DOMParser().parseFromString(html, 'text/html');
 
+        // Trích xuất bảng đáp án cuối đề nếu có
         const tables = Array.from(docParser.querySelectorAll('table'));
         tables.forEach(tbl => {
           const cells = Array.from(tbl.querySelectorAll('td, th')).map(c => c.textContent.trim());
@@ -3111,22 +3134,30 @@
           tbl.remove();
         });
 
+        // Tách riêng từng dòng theo thẻ <br> (Shift+Enter trong Word) để không bao giờ dính Giải thích vào đáp án D
         const blocks = Array.from(docParser.querySelectorAll('p, li, h1, h2, h3, h4, div'));
         blocks.forEach(el => {
           if (el.querySelector('p, li, div')) return;
-          const rawLine = (el.textContent || '').replace(/\u00A0/g, ' ').trim();
-          if (!rawLine) return;
 
-          const hasBoldOrUnderline = Boolean(
-            el.querySelector('strong, b, u, mark, em') ||
-            /font-weight\s*:\s*(bold|[6-9]00)|text-decoration\s*:\s*underline/i.test(el.innerHTML)
-          );
+          const segments = el.innerHTML.split(/<br\s*\/?>/i);
+          segments.forEach(segHtml => {
+            const tempEl = document.createElement('div');
+            tempEl.innerHTML = segHtml;
 
-          rawLine.split(/\r?\n/).forEach(sub => {
-            const cleaned = sub.trim();
-            if (cleaned) {
-              lines.push({ text: cleaned, hasBoldOrUnderline });
-            }
+            const rawSegmentText = (tempEl.textContent || '').replace(/\u00A0/g, ' ').trim();
+            if (!rawSegmentText) return;
+
+            const hasBoldOrUnderline = Boolean(
+              tempEl.querySelector('strong, b, u, mark') ||
+              /font-weight\s*:\s*(bold|[6-9]00)|text-decoration\s*:\s*underline/i.test(segHtml)
+            );
+
+            rawSegmentText.split(/\r?\n/).forEach(sub => {
+              const cleaned = sub.trim();
+              if (cleaned) {
+                lines.push({ text: cleaned, hasBoldOrUnderline });
+              }
+            });
           });
         });
       }
@@ -3140,9 +3171,17 @@
         });
       }
 
-      let stateMachine = 'IDLE';
+      let stateMachine = 'IDLE'; // 'IDLE' | 'IN_QUESTION' | 'IN_OPTIONS' | 'IN_EXPLANATION' | 'IN_ANSWER_KEY'
       const parsedQuestions = [];
       let currentQ = null;
+
+      function appendExplanationLine(currentQuestion, textLine) {
+        const cleanExp = String(textLine || '').trim();
+        if (!cleanExp) return;
+        currentQuestion.explanation = currentQuestion.explanation
+          ? `${currentQuestion.explanation}\n${cleanExp}`
+          : cleanExp;
+      }
 
       function commitCurrentQuestion() {
         if (!currentQ) return;
@@ -3155,9 +3194,17 @@
       const qStartRegex = /^(?:Câu|Bài|Question)\s*(\d+)\s*[\.\:\)\-]?\s*(.*)$/i;
       const numDotStartRegex = /^(\d{1,3})\s*[\.\)]\s+(.+)$/;
       const singleOptRegex = /^(\*)?\s*([A-D])\s*(\*)?\s*[\.\)\:\-]\s*(.+)$/i;
-      const explanationStartRegex = /^(?:Giải thích|Lời giải|Hướng dẫn giải|Hướng dẫn|Explanation|HDG)\s*[\:\.\-]?\s*(.*)$/i;
-      const inlineAnsLineRegex = /^(?:Đáp án|ĐA|Answer|Key)\s*[\:\.\-]?\s*([A-D])(?:\s*[\-\:\.\)]\s*(.*))?$/i;
+
+      // Nhận diện mở đầu phần Giải thích (cho phép ký tự đầu dòng như -, *, •, =>, ->, 💡, [, ()
+      const explanationStartRegex = /^[\s\-\*\•\+\>\=\→\⇒\[\(\💡]*(?:Giải thích(?:\s*(?:chi tiết|đáp án|thêm|câu\s*\d+))?|Lời giải(?:\s*(?:chi tiết|tham khảo))?|Hướng dẫn(?:\s*giải)?|HDG?|Ghi chú|Chú thích|Lưu ý|Căn cứ(?:\s*pháp lý)?|Phân tích|Nhận xét|Diễn giải|Explanation|Note|Rationale)\s*[\:\.\-\)\]]*\s*(.*)$/i;
+
+      // Nhận diện dòng Đáp án (hỗ trợ "Đáp án: B", "Đáp án đúng: B", "Đáp án là B", "Chọn B", "=> B", kèm lời giải phía sau)
+      const inlineAnsLineRegex = /^[\s\-\*\•\+\>\=\→\⇒\[\(]*(?:Đáp án(?:\s*(?:đúng|là|chính xác))?|ĐA|Answer|Key|Chọn(?:\s*đáp án)?)\s*[\:\.\-\=\)]?\s*([A-D])\b(?:\s*[\-\:\.\)\|\>\=\→\⇒]?\s*(.*))?$/i;
+
       const answerKeyHeaderRegex = /^(?:BẢNG ĐÁP ÁN|ĐÁP ÁN THAM KHẢO|ĐÁP ÁN ĐỀ THI|KEY ĐÁP ÁN)\b/i;
+
+      // Nhận diện câu giải thích không ghi chữ "Giải thích:" đứng ngay sau khi đã đủ 4 đáp án A, B, C, D
+      const implicitExplanationConnectorRegex = /^(?:[\>\=\→\⇒\💡]+|Vì\b|Do\b|Bởi vì\b|Theo\b|Căn cứ\b|Ta có\b|Áp dụng\b|Trong đó\b|Lưu ý\b|Chú ý\b)/i;
 
       for (let i = 0; i < lines.length; i++) {
         const { text, hasBoldOrUnderline } = lines[i];
@@ -3203,34 +3250,43 @@
           continue;
         }
 
+        // 1. Kiểm tra dòng Đáp án (VD: "Đáp án: B", "Đáp án đúng: B - Giải thích: ...")
         const ansMatch = text.match(inlineAnsLineRegex);
         if (ansMatch) {
           currentQ.correctIndex = LETTERS.indexOf(ansMatch[1].toUpperCase());
-          if (ansMatch[2] && ansMatch[2].trim()) {
-            currentQ.explanation = currentQ.explanation
-              ? `${currentQ.explanation}\n${ansMatch[2].trim()}`
-              : ansMatch[2].trim();
+          let trailing = (ansMatch[2] || '').trim();
+          trailing = trailing
+            .replace(/^(?:Giải thích(?:\s*(?:chi tiết|đáp án|thêm))?|Lời giải(?:\s*(?:chi tiết|tham khảo))?|Hướng dẫn(?:\s*giải)?|HDG?|Ghi chú|Explanation)\s*[\:\.\-\)]*\s*/i, '')
+            .replace(/[\)\]]+$/, '')
+            .trim();
+          if (trailing) {
+            appendExplanationLine(currentQ, trailing);
             stateMachine = 'IN_EXPLANATION';
           }
           continue;
         }
 
+        // 2. Kiểm tra dòng mở đầu Giải thích (VD: "Giải thích: ...", "- Lời giải chi tiết: ...")
         const expMatch = text.match(explanationStartRegex);
         if (expMatch) {
           stateMachine = 'IN_EXPLANATION';
-          if (expMatch[1] && expMatch[1].trim()) {
-            currentQ.explanation = currentQ.explanation
-              ? `${currentQ.explanation}\n${expMatch[1].trim()}`
-              : expMatch[1].trim();
+          let expContent = (expMatch[1] || '').trim();
+          if (/^[\[\(]/.test(text) && /[\]\)]$/.test(expContent)) {
+            expContent = expContent.slice(0, -1).trim();
+          }
+          if (expContent) {
+            appendExplanationLine(currentQ, expContent);
           }
           continue;
         }
 
+        // 3. Nếu đang trong trạng thái đọc Giải thích thì gom toàn bộ các dòng tiếp theo vào Giải thích
         if (stateMachine === 'IN_EXPLANATION') {
-          currentQ.explanation = currentQ.explanation ? `${currentQ.explanation}\n${text}` : text;
+          appendExplanationLine(currentQ, text);
           continue;
         }
 
+        // 4. Kiểm tra nhiều phương án trên cùng 1 dòng (VD: "A. ...   B. ...   C. ...   D. ... Giải thích: ...")
         const multiOptChunks = text.split(/(?=(?:^|\s{2,}|\t)\*?[A-D]\*?[\.\)\:])/g).map(s => s.trim()).filter(Boolean);
         if (multiOptChunks.length >= 2 && multiOptChunks.every(chunk => singleOptRegex.test(chunk))) {
           stateMachine = 'IN_OPTIONS';
@@ -3242,14 +3298,24 @@
             const hasStar = Boolean(m[1] || m[3]);
             const hasTag = /\((?:đúng|correct)\)|\[x\]/i.test(optVal);
             optVal = optVal.replace(/\((?:đúng|correct)\)|\[x\]/gi, '').trim();
-            currentQ.options[optIdx] = optVal;
+
+            const splitInline = extractTrailingAnswerAndExplanation(optVal);
+            currentQ.options[optIdx] = splitInline.cleanOption;
             if (hasStar || hasTag) {
               currentQ.correctIndex = optIdx;
+            }
+            if (splitInline.extractedAnswer !== -1 && currentQ.correctIndex === -1) {
+              currentQ.correctIndex = splitInline.extractedAnswer;
+            }
+            if (splitInline.extractedExplanation) {
+              appendExplanationLine(currentQ, splitInline.extractedExplanation);
+              stateMachine = 'IN_EXPLANATION';
             }
           });
           continue;
         }
 
+        // 5. Kiểm tra từng phương án trên một dòng (VD: "A. ...", "D. ... Giải thích: ...")
         const optMatch = text.match(singleOptRegex);
         if (optMatch) {
           stateMachine = 'IN_OPTIONS';
@@ -3258,16 +3324,36 @@
           const hasStar = Boolean(optMatch[1] || optMatch[3]);
           const hasTag = /\((?:đúng|correct)\)|\[x\]/i.test(optVal);
           optVal = optVal.replace(/\((?:đúng|correct)\)|\[x\]/gi, '').trim();
-          currentQ.options[optIdx] = optVal;
+
+          const splitInline = extractTrailingAnswerAndExplanation(optVal);
+          currentQ.options[optIdx] = splitInline.cleanOption;
+
           if (hasStar || hasTag || (detectBold && hasBoldOrUnderline)) {
             currentQ.correctIndex = optIdx;
+          }
+          if (splitInline.extractedAnswer !== -1 && currentQ.correctIndex === -1) {
+            currentQ.correctIndex = splitInline.extractedAnswer;
+          }
+          if (splitInline.extractedExplanation) {
+            appendExplanationLine(currentQ, splitInline.extractedExplanation);
+            stateMachine = 'IN_EXPLANATION';
           }
           continue;
         }
 
+        // 6. Các dòng tiếp nối nội dung câu hỏi hoặc phương án
         if (stateMachine === 'IN_QUESTION') {
           currentQ.questionText = currentQ.questionText ? `${currentQ.questionText}\n${text}` : text;
         } else if (stateMachine === 'IN_OPTIONS') {
+          const allFourFilled = currentQ.options.every(o => Boolean(o && o.trim()));
+          // Nếu đã đủ cả 4 phương án A, B, C, D và dòng tiếp theo là câu dẫn giải thích (Vì..., Do..., Theo..., =>...)
+          // thì đưa sang Giải thích thay vì ghép dính vào đáp án D
+          if (allFourFilled && implicitExplanationConnectorRegex.test(text)) {
+            stateMachine = 'IN_EXPLANATION';
+            appendExplanationLine(currentQ, text);
+            continue;
+          }
+
           let lastFilledIdx = -1;
           for (let k = 3; k >= 0; k--) {
             if (currentQ.options[k]) {
@@ -3276,7 +3362,16 @@
             }
           }
           if (lastFilledIdx !== -1) {
-            currentQ.options[lastFilledIdx] += ` ${text}`;
+            const combined = `${currentQ.options[lastFilledIdx]} ${text}`;
+            const splitCombined = extractTrailingAnswerAndExplanation(combined);
+            currentQ.options[lastFilledIdx] = splitCombined.cleanOption;
+            if (splitCombined.extractedAnswer !== -1 && currentQ.correctIndex === -1) {
+              currentQ.correctIndex = splitCombined.extractedAnswer;
+            }
+            if (splitCombined.extractedExplanation) {
+              appendExplanationLine(currentQ, splitCombined.extractedExplanation);
+              stateMachine = 'IN_EXPLANATION';
+            }
           }
         }
       }
@@ -3290,31 +3385,29 @@
           finalCorrect = mappedKey;
         }
 
+        const extraExplanations = [];
         const cleanOptions = item.options.map((opt, oIdx) => {
-          let cleaned = opt || '';
-          const inlineExp = cleaned.match(/\s+(?:Giải thích|Lời giải|Hướng dẫn giải)\s*[\:\.\-]\s*(.+)$/i);
-          if (inlineExp) {
-            cleaned = cleaned.slice(0, inlineExp.index).trim();
-            if (!item.explanation) {
-              item.explanation = inlineExp[1].trim();
-            }
+          const splitRes = extractTrailingAnswerAndExplanation(opt || '');
+          if (splitRes.extractedAnswer !== -1 && finalCorrect === -1) {
+            finalCorrect = splitRes.extractedAnswer;
           }
-          const inlineKey = cleaned.match(/\s+(?:Đáp án|ĐA)\s*[\:\.\-]\s*([A-D])\b/i);
-          if (inlineKey) {
-            cleaned = cleaned.slice(0, inlineKey.index).trim();
-            if (finalCorrect === -1) {
-              finalCorrect = LETTERS.indexOf(inlineKey[1].toUpperCase());
-            }
+          if (splitRes.extractedExplanation) {
+            extraExplanations.push(splitRes.extractedExplanation);
           }
-          return cleaned || `Phương án ${LETTERS[oIdx]}`;
+          return splitRes.cleanOption || `Phương án ${LETTERS[oIdx]}`;
         });
+
+        const mergedExp = [...extraExplanations, (item.explanation || '').trim()]
+          .filter(Boolean)
+          .join('\n')
+          .trim();
 
         return {
           id: item.id,
           question: item.questionText.trim(),
           options: cleanOptions,
           correctIndex: finalCorrect,
-          explanation: (item.explanation || '').trim()
+          explanation: mergedExp
         };
       });
 
@@ -3481,7 +3574,7 @@
                 📄 Nhập đề trắc nghiệm từ file Word (.docx)
               </h2>
               <p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                Tự động tách câu hỏi, lọc bỏ tiêu đề Phần/Chương, nhận diện đáp án in đậm/gạch chân và tách lời giải.
+                Tự động tách câu hỏi, lọc bỏ tiêu đề Phần/Chương, nhận diện đáp án in đậm/gạch chân và tách riêng phần lời giải.
               </p>
             </div>
             <div class="flex items-center gap-2">
@@ -3854,7 +3947,7 @@
 
         const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
 </Types>`;
