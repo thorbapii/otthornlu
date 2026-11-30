@@ -179,13 +179,13 @@
   </footer>
 
   <!-- Modal Container -->
-  <div id="modalContainer" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"></div>
+  <div id="modalContainer" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs overflow-y-auto"></div>
 
   <!-- Toast Container -->
   <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
 
   <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import {
       getAuth,
       signInAnonymously,
@@ -204,26 +204,110 @@
 
     /**
      * =========================================================================
-     * 0. KHỞI TẠO FIREBASE AUTH & CLOUD FIRESTORE (KÈM LOCALSTORAGE FALLBACK)
+     * 0. CẤU HÌNH CLOUD DATABASE (FIREBASE FIRESTORE MIỄN PHÍ)
      * =========================================================================
+     * Nếu bạn đăng web lên GitHub Pages và muốn tất cả mọi người đăng nhập được
+     * từ mọi thiết bị (máy tính + điện thoại), hãy dán cấu hình Firebase của bạn
+     * vào biến DEFAULT_FIREBASE_CONFIG bên dưới (hoặc dán trực tiếp trên giao diện web).
      */
-    const appId = typeof __app_id !== 'undefined' ? __app_id : 'otthornlu-default-app';
-    const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+    const DEFAULT_FIREBASE_CONFIG = null;
+    /* Ví dụ cấu hình Firebase (lấy miễn phí tại console.firebase.google.com):
+    const DEFAULT_FIREBASE_CONFIG = {
+      apiKey: "AIzaSy...",
+      authDomain: "ten-du-an.firebaseapp.com",
+      projectId: "ten-du-an",
+      storageBucket: "ten-du-an.appspot.com",
+      messagingSenderId: "123456789",
+      appId: "1:123456789:web:abcdef"
+    };
+    */
 
     const LOCAL_STORAGE_KEYS = {
-      ACCOUNTS: 'otthornlu_accounts_v1',
-      CURRENT_ACC: 'otthornlu_current_account_v1',
-      DECKS: 'otthornlu_decks_v1',
-      STATS: 'otthornlu_stats_v1',
-      THEME: 'otthornlu_theme_v1'
+      ACCOUNTS: 'otthornlu_accounts_v2',
+      CURRENT_ACC: 'otthornlu_current_account_v2',
+      DECKS: 'otthornlu_decks_v2',
+      STATS: 'otthornlu_stats_v2',
+      THEME: 'otthornlu_theme_v1',
+      CUSTOM_FB: 'otthornlu_custom_firebase_cfg_v1'
     };
+
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'otthornlu-shared-v1';
 
     let firebaseApp = null;
     let auth = null;
     let db = null;
+    let activeFirebaseConfig = null;
     let unsubAccountsListener = null;
     let unsubDecksListener = null;
     let unsubStatsListener = null;
+    let initPromise = null;
+
+    function parseFirebaseConfigSnippet(raw) {
+      if (!raw) return null;
+      if (typeof raw === 'object' && raw.apiKey && raw.projectId) return raw;
+      if (typeof raw !== 'string') return null;
+
+      const trimmed = raw.trim();
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && parsed.apiKey && parsed.projectId) return parsed;
+      } catch (e) {}
+
+      const keys = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
+      const extracted = {};
+      keys.forEach((k) => {
+        const regex = new RegExp(`["']?${k}["']?\\s*:\\s*["']([^"']+)["']`);
+        const match = trimmed.match(regex);
+        if (match && match[1]) {
+          extracted[k] = match[1].trim();
+        }
+      });
+
+      if (extracted.apiKey && extracted.projectId) {
+        return extracted;
+      }
+      return null;
+    }
+
+    function resolveFirebaseConfig() {
+      // 1. Môi trường sandbox có sẵn __firebase_config
+      if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+        const parsed = parseFirebaseConfigSnippet(__firebase_config);
+        if (parsed) return parsed;
+      }
+
+      // 2. Cấu hình gắn sẵn trong code (DEFAULT_FIREBASE_CONFIG)
+      if (DEFAULT_FIREBASE_CONFIG && DEFAULT_FIREBASE_CONFIG.apiKey && DEFAULT_FIREBASE_CONFIG.projectId) {
+        return DEFAULT_FIREBASE_CONFIG;
+      }
+
+      // 3. Cấu hình truyền qua URL (?cfg=...) khi chia sẻ link cho bạn bè
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const cfgParam = params.get('cfg');
+        if (cfgParam) {
+          const decoded = decodeURIComponent(escape(atob(cfgParam)));
+          const parsedUrlCfg = parseFirebaseConfigSnippet(decoded);
+          if (parsedUrlCfg) {
+            localStorage.setItem(LOCAL_STORAGE_KEYS.CUSTOM_FB, JSON.stringify(parsedUrlCfg));
+            return parsedUrlCfg;
+          }
+        }
+      } catch (e) {
+        console.warn('Không đọc được tham số cfg từ URL:', e);
+      }
+
+      // 4. Cấu hình người dùng đã dán trên giao diện web
+      try {
+        const savedCfg = localStorage.getItem(LOCAL_STORAGE_KEYS.CUSTOM_FB);
+        if (savedCfg) {
+          const parsedSaved = parseFirebaseConfigSnippet(savedCfg);
+          if (parsedSaved) return parsedSaved;
+        }
+      } catch (e) {}
+
+      return null;
+    }
 
     /**
      * =========================================================================
@@ -376,35 +460,35 @@
       view: 'home', // 'home' | 'quiz' | 'result' | 'editor' | 'word-import'
       decks: [],
       userDecks: [],
-      stats: {}, // { [deckId]: { bestScore10, bestPercent, attempts, lastAttemptAt } }
+      stats: {},
       searchQuery: '',
       selectedCategory: 'Tất cả',
 
-      // Auth & Sync State (Tài khoản chỉ dùng Tên duy nhất + Mật khẩu)
       auth: {
         firebaseUser: null,
+        cloudConnected: false,
+        cloudError: '',
         currentAccount: null, // { accountId, username, usernameKey }
-        accountsMap: {}, // usernameKey -> { accountId, username, usernameKey, passwordHash }
+        accountsMap: {},
         allCloudDecks: [],
         allCloudStats: [],
         isReady: false,
         isSyncing: false,
-        modalTab: 'login', // 'login' | 'register'
+        modalTab: 'login', // 'login' | 'register' | 'restore'
         draftUsername: '',
         errorMsg: '',
         loading: false,
         showPassword: false
       },
 
-      // Quiz Session State
       quiz: {
         deckId: null,
         deckTitle: '',
-        mode: 'practice', // 'practice' | 'exam'
+        mode: 'practice',
         questions: [],
         currentIndex: 0,
-        answers: {}, // { [questionId]: chosenIndex }
-        flagged: {}, // { [questionId]: true }
+        answers: {},
+        flagged: {},
         submitted: false,
         shuffleEnabled: false,
         timeLimitMinutes: 15,
@@ -414,9 +498,8 @@
         endTime: null
       },
 
-      resultFilter: 'all', // 'all' | 'wrong' | 'correct'
+      resultFilter: 'all',
 
-      // Deck Editor State
       editor: {
         deckId: null,
         title: '',
@@ -425,9 +508,8 @@
         questions: []
       },
 
-      // Word Import State
       wordImport: {
-        activeTab: 'file', // 'file' | 'paste'
+        activeTab: 'file',
         fileName: '',
         rawPastedText: '',
         deckTitle: '',
@@ -506,7 +588,7 @@
         if (toast.parentElement) {
           toast.remove();
         }
-      }, 3800);
+      }, 4000);
     }
 
     function openModal(html) {
@@ -525,13 +607,22 @@
       modal.innerHTML = '';
     }
 
+    function utf8ToBase64(str) {
+      return btoa(unescape(encodeURIComponent(str)));
+    }
+
+    function base64ToUtf8(b64) {
+      return decodeURIComponent(escape(atob(b64.trim())));
+    }
+
     /**
      * =========================================================================
-     * 4. LƯU TRỮ LOCALSTORAGE & ĐỒNG BỘ CLOUD FIRESTORE (TÀI KHOẢN TÊN DUY NHẤT)
+     * 4. LƯU TRỮ LOCALSTORAGE & ĐỒNG BỘ CLOUD FIRESTORE (CHUẨN HÓA UNICODE NFC)
      * =========================================================================
      */
     function normalizeUsernameKey(rawName) {
       return String(rawName || '')
+        .normalize('NFC')
         .trim()
         .replace(/\s+/g, ' ')
         .toLowerCase();
@@ -542,7 +633,8 @@
     }
 
     async function hashAccountPassword(usernameKey, password) {
-      const raw = `otthornlu_v2:${usernameKey}:${password}`;
+      const normalizedPwd = String(password || '').normalize('NFC');
+      const raw = `otthornlu_v2:${usernameKey}:${normalizedPwd}`;
       if (window.crypto && window.crypto.subtle) {
         const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
         return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -605,10 +697,18 @@
         return;
       }
 
-      if (db && state.auth.firebaseUser && state.auth.allCloudDecks.length > 0) {
-        const myDecks = state.auth.allCloudDecks
-          .filter((d) => d.accountId === acc.accountId)
-          .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+      if (state.auth.cloudConnected && state.auth.allCloudDecks.length > 0) {
+        const cloudDecksForUser = state.auth.allCloudDecks.filter((d) => d.accountId === acc.accountId);
+        // Hợp nhất cả bộ đề local của tài khoản này nếu chưa kịp đẩy lên cloud
+        const cloudIds = new Set(cloudDecksForUser.map((d) => d.id));
+        const allLocalDecks = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.DECKS) || '[]');
+        const unsyncedLocal = allLocalDecks.filter(
+          (d) => d.accountId === acc.accountId && !cloudIds.has(d.id)
+        );
+
+        const merged = [...cloudDecksForUser, ...unsyncedLocal].sort(
+          (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+        );
 
         const myStats = {};
         state.auth.allCloudStats
@@ -617,8 +717,10 @@
             myStats[s.deckId] = s;
           });
 
-        state.userDecks = myDecks;
-        state.stats = myStats;
+        state.userDecks = merged;
+        if (Object.keys(myStats).length > 0) {
+          state.stats = { ...state.stats, ...myStats };
+        }
         rebuildMergedDecks();
         persistLocalState();
       } else {
@@ -628,10 +730,14 @@
 
     function loadAppData() {
       try {
+        // Migrate dữ liệu cũ v1 nếu có
+        const oldAccounts = JSON.parse(localStorage.getItem('otthornlu_accounts_v1') || '{}');
         const savedAccounts = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.ACCOUNTS) || '{}');
-        state.auth.accountsMap = savedAccounts || {};
+        state.auth.accountsMap = { ...oldAccounts, ...savedAccounts };
 
-        const savedCurrentAcc = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.CURRENT_ACC) || 'null');
+        const savedCurrentAcc =
+          JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.CURRENT_ACC) || 'null') ||
+          JSON.parse(localStorage.getItem('otthornlu_current_account_v1') || 'null');
         if (savedCurrentAcc && savedCurrentAcc.accountId && savedCurrentAcc.username) {
           state.auth.currentAccount = savedCurrentAcc;
         }
@@ -652,40 +758,76 @@
       }
     }
 
-    async function initFirebaseAndAuth() {
-      if (!firebaseConfig) {
-        state.auth.isReady = true;
-        renderHeaderAuthButton();
-        return;
+    async function initFirebaseAndAuth(forceReinit = false) {
+      if (initPromise && !forceReinit) {
+        return initPromise;
       }
 
-      try {
-        firebaseApp = initializeApp(firebaseConfig);
-        auth = getAuth(firebaseApp);
-        db = getFirestore(firebaseApp);
-
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          await signInWithCustomToken(auth, __initial_auth_token);
-        } else {
-          await signInAnonymously(auth);
-        }
-
-        onAuthStateChanged(auth, (firebaseUser) => {
-          state.auth.firebaseUser = firebaseUser || null;
+      initPromise = (async () => {
+        activeFirebaseConfig = resolveFirebaseConfig();
+        if (!activeFirebaseConfig) {
+          state.auth.cloudConnected = false;
           state.auth.isReady = true;
           renderHeaderAuthButton();
+          return false;
+        }
 
-          if (firebaseUser) {
-            subscribePublicFirestoreData();
-          } else {
+        try {
+          if (firebaseApp && forceReinit) {
             detachFirestoreListeners();
+            try {
+              await deleteApp(firebaseApp);
+            } catch (e) {}
+            firebaseApp = null;
+            auth = null;
+            db = null;
           }
-        });
-      } catch (err) {
-        console.error('Lỗi khởi tạo Firebase:', err);
-        state.auth.isReady = true;
-        renderHeaderAuthButton();
-      }
+
+          if (!firebaseApp) {
+            firebaseApp = initializeApp(activeFirebaseConfig, 'otthornlu_cloud_instance');
+            auth = getAuth(firebaseApp);
+            db = getFirestore(firebaseApp);
+          }
+
+          if (!auth.currentUser) {
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+              await signInWithCustomToken(auth, __initial_auth_token);
+            } else {
+              await signInAnonymously(auth);
+            }
+          }
+
+          state.auth.firebaseUser = auth.currentUser || null;
+          state.auth.cloudConnected = Boolean(db && state.auth.firebaseUser);
+          state.auth.cloudError = '';
+          state.auth.isReady = true;
+
+          onAuthStateChanged(auth, (user) => {
+            state.auth.firebaseUser = user || null;
+            state.auth.cloudConnected = Boolean(db && user);
+            renderHeaderAuthButton();
+            if (user) {
+              subscribePublicFirestoreData();
+            }
+          });
+
+          if (state.auth.firebaseUser) {
+            subscribePublicFirestoreData();
+          }
+
+          renderHeaderAuthButton();
+          return state.auth.cloudConnected;
+        } catch (err) {
+          console.error('Lỗi kết nối Firebase Cloud:', err);
+          state.auth.cloudConnected = false;
+          state.auth.cloudError = err.message || 'Không thể kết nối Firebase.';
+          state.auth.isReady = true;
+          renderHeaderAuthButton();
+          return false;
+        }
+      })();
+
+      return initPromise;
     }
 
     function detachFirestoreListeners() {
@@ -708,7 +850,7 @@
       detachFirestoreListeners();
       state.auth.isSyncing = true;
 
-      // 1. Lắng nghe danh sách tên tài khoản duy nhất
+      // 1. Lắng nghe danh sách tài khoản trên Cloud
       const accountsCol = collection(db, 'artifacts', appId, 'public', 'data', 'accounts');
       unsubAccountsListener = onSnapshot(
         accountsCol,
@@ -717,19 +859,21 @@
           snapshot.forEach((docSnap) => {
             const data = docSnap.data();
             if (data && data.usernameKey) {
-              map[data.usernameKey] = data;
+              map[normalizeUsernameKey(data.usernameKey)] = data;
             }
           });
           state.auth.accountsMap = map;
+          state.auth.cloudConnected = true;
           persistLocalState();
           updateUsernameAvailabilityUI();
         },
         (error) => {
-          console.error('Lỗi đồng bộ danh sách tài khoản:', error);
+          console.warn('Cảnh báo đồng bộ tài khoản Cloud:', error);
+          state.auth.cloudError = error.message || '';
         }
       );
 
-      // 2. Lắng nghe toàn bộ bộ đề của các tài khoản
+      // 2. Lắng nghe danh sách bộ đề trên Cloud
       const decksCol = collection(db, 'artifacts', appId, 'public', 'data', 'account_decks');
       unsubDecksListener = onSnapshot(
         decksCol,
@@ -754,12 +898,12 @@
           }
         },
         (error) => {
-          console.error('Lỗi đồng bộ danh sách bộ đề:', error);
+          console.warn('Cảnh báo đồng bộ bộ đề Cloud:', error);
           state.auth.isSyncing = false;
         }
       );
 
-      // 3. Lắng nghe điểm số
+      // 3. Lắng nghe điểm số trên Cloud
       const statsCol = collection(db, 'artifacts', appId, 'public', 'data', 'account_stats');
       unsubStatsListener = onSnapshot(
         statsCol,
@@ -778,7 +922,7 @@
           }
         },
         (error) => {
-          console.error('Lỗi đồng bộ điểm số:', error);
+          console.warn('Cảnh báo đồng bộ điểm số Cloud:', error);
         }
       );
     }
@@ -805,6 +949,7 @@
       rebuildMergedDecks();
       persistLocalState();
 
+      await initFirebaseAndAuth();
       if (!db || !state.auth.firebaseUser || !acc) return;
       try {
         const deckDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'account_decks', payload.id);
@@ -842,7 +987,7 @@
 
     /**
      * =========================================================================
-     * 4B. GIAO DIỆN & LOGIC ĐĂNG NHẬP / TẠO TÀI KHOẢN TÊN DUY NHẤT (KHÔNG CẦN MAIL)
+     * 4B. TÀI KHOẢN TÊN DUY NHẤT, KẾT NỐI CLOUD & SAO LƯU CHUYỂN MÁY
      * =========================================================================
      */
     function isNamedAccountUser() {
@@ -854,20 +999,22 @@
       if (!container) return;
 
       const acc = state.auth.currentAccount;
+      const isCloud = state.auth.cloudConnected;
+
       if (isNamedAccountUser()) {
         const displayName = acc.username;
         const initial = displayName.charAt(0).toUpperCase();
         container.innerHTML = `
           <button
             onclick="openProfileModal()"
-            title="Tài khoản của bạn: ${escapeHtml(displayName)}"
+            title="${isCloud ? 'Đã đồng bộ Cloud mọi thiết bị' : 'Đang lưu cục bộ trên trình duyệt này'}"
             class="inline-flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-brand-50 hover:bg-brand-100 dark:bg-brand-950/60 dark:hover:bg-brand-900/60 border border-brand-200 dark:border-brand-800 text-brand-700 dark:text-brand-300 text-xs font-bold transition-all"
           >
             <span class="w-6 h-6 rounded-lg bg-brand-600 text-white flex items-center justify-center text-xs font-extrabold">
               ${escapeHtml(initial)}
             </span>
             <span class="hidden md:inline max-w-[115px] truncate">${escapeHtml(displayName)}</span>
-            <span class="w-2 h-2 rounded-full bg-emerald-500" title="Đã kết nối lưu trữ tài khoản"></span>
+            <span class="w-2 h-2 rounded-full ${isCloud ? 'bg-emerald-500' : 'bg-amber-500'}" title="${isCloud ? 'Cloud Online' : 'Local Storage'}"></span>
           </button>
         `;
       } else {
@@ -889,7 +1036,6 @@
       state.auth.modalTab = defaultTab || 'login';
       state.auth.errorMsg = '';
       state.auth.loading = false;
-      state.auth.draftUsername = '';
       renderAuthModal();
     }
 
@@ -947,11 +1093,14 @@
     }
 
     function renderAuthModal() {
-      const isRegister = state.auth.modalTab === 'register';
+      const tab = state.auth.modalTab;
+      const isRegister = tab === 'register';
+      const isRestore = tab === 'restore';
       const pwdType = state.auth.showPassword ? 'text' : 'password';
+      const isCloud = state.auth.cloudConnected;
 
       openModal(`
-        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl space-y-5 animate-fade-in">
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl space-y-4 animate-fade-in my-auto">
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2.5">
               <div class="w-9 h-9 rounded-xl bg-brand-600 text-white flex items-center justify-center font-extrabold text-sm">
@@ -959,7 +1108,7 @@
               </div>
               <div>
                 <h3 class="text-lg font-extrabold text-slate-900 dark:text-white">
-                  ${isRegister ? 'Tạo tài khoản nhanh' : 'Đăng nhập OTThorNLU'}
+                  ${isRestore ? 'Khôi phục tài khoản' : (isRegister ? 'Tạo tài khoản nhanh' : 'Đăng nhập OTThorNLU')}
                 </h3>
                 <p class="text-[11px] text-slate-500 dark:text-slate-400">
                   Không cần Email • Chỉ cần 1 Tên duy nhất &amp; Mật khẩu
@@ -969,82 +1118,129 @@
             <button onclick="closeModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 text-xl font-bold leading-none">&times;</button>
           </div>
 
+          <!-- Storage Mode Status Pill -->
+          <div class="p-2.5 rounded-2xl border text-[11px] flex items-center justify-between gap-2 ${
+            isCloud
+              ? 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+              : 'bg-amber-50/80 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+          }">
+            <div class="flex items-center gap-1.5 font-semibold">
+              <span>${isCloud ? '☁' : '📱'}</span>
+              <span>${isCloud ? 'Đã kết nối Cloud (Đồng bộ mọi máy)' : 'Đang lưu cục bộ trên trình duyệt này'}</span>
+            </div>
+            <button
+              type="button"
+              onclick="openCloudSetupModal()"
+              class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-extrabold text-brand-600 dark:text-brand-300 hover:bg-brand-50 shrink-0"
+            >
+              ${isCloud ? 'Cấu hình Cloud' : 'Kết nối Cloud'}
+            </button>
+          </div>
+
           <!-- Switch Tabs -->
-          <div class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
+          <div class="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
             <button
               type="button"
               onclick="switchAuthModalTab('login')"
-              class="py-2 rounded-xl text-xs font-extrabold transition-all ${!isRegister ? 'bg-white dark:bg-slate-700 text-brand-600 dark:text-brand-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'}"
+              class="py-2 rounded-xl text-xs font-extrabold transition-all ${tab === 'login' ? 'bg-white dark:bg-slate-700 text-brand-600 dark:text-brand-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'}"
             >
               Đăng nhập
             </button>
             <button
               type="button"
               onclick="switchAuthModalTab('register')"
-              class="py-2 rounded-xl text-xs font-extrabold transition-all ${isRegister ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'}"
+              class="py-2 rounded-xl text-xs font-extrabold transition-all ${tab === 'register' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'}"
             >
-              Tạo tài khoản mới
+              Tạo tài khoản
+            </button>
+            <button
+              type="button"
+              onclick="switchAuthModalTab('restore')"
+              class="py-2 rounded-xl text-xs font-extrabold transition-all ${tab === 'restore' ? 'bg-white dark:bg-slate-700 text-amber-600 dark:text-amber-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'}"
+            >
+              Nhập mã máy cũ
             </button>
           </div>
 
           ${state.auth.errorMsg ? `
-            <div class="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
+            <div class="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 leading-relaxed">
               ⚠ ${escapeHtml(state.auth.errorMsg)}
             </div>
           ` : ''}
 
-          <form onsubmit="handleAuthFormSubmit(event)" class="space-y-4">
-            <div>
-              <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
-                Tên tài khoản (không trùng lặp) *
-              </label>
-              <input
-                id="authUsername"
-                type="text"
-                required
-                minlength="2"
-                maxlength="30"
-                value="${escapeHtml(state.auth.draftUsername)}"
-                oninput="handleAuthUsernameInput(this.value)"
-                placeholder="Ví dụ: thor_nlu hoặc MinhAnh"
-                class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-500"
-              />
-              <div id="usernameAvailabilityFeedback" class="mt-1.5 text-[11px] min-h-[16px]"></div>
+          ${isRestore ? `
+            <div class="space-y-3">
+              <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                Nếu bạn tạo tài khoản trên thiết bị/trình duyệt khác khi chưa bật Cloud, hãy mở <strong>Tài khoản → Sao chép mã chuyển máy</strong> ở thiết bị cũ rồi dán vào đây:
+              </p>
+              <textarea
+                id="accountRestoreCodeInput"
+                rows="4"
+                placeholder="Dán mã sao lưu tài khoản vào đây..."
+                class="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-brand-500"
+              ></textarea>
+              <button
+                type="button"
+                onclick="handleRestoreAccountFromCode()"
+                class="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-extrabold shadow-sm"
+              >
+                Khôi phục tài khoản &amp; Toàn bộ bộ đề
+              </button>
             </div>
-
-            <div>
-              <div class="flex items-center justify-between mb-1">
-                <label class="block text-xs font-bold text-slate-600 dark:text-slate-300">Mật khẩu *</label>
-                <button type="button" onclick="toggleAuthPasswordVisibility()" class="text-[11px] font-semibold text-brand-600 dark:text-brand-400 hover:underline">
-                  ${state.auth.showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                </button>
+          ` : `
+            <form onsubmit="handleAuthFormSubmit(event)" class="space-y-4">
+              <div>
+                <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  Tên tài khoản (không trùng lặp) *
+                </label>
+                <input
+                  id="authUsername"
+                  type="text"
+                  required
+                  minlength="2"
+                  maxlength="30"
+                  value="${escapeHtml(state.auth.draftUsername)}"
+                  oninput="handleAuthUsernameInput(this.value)"
+                  placeholder="Ví dụ: thor_nlu hoặc MinhAnh"
+                  class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+                <div id="usernameAvailabilityFeedback" class="mt-1.5 text-[11px] min-h-[16px]"></div>
               </div>
-              <input
-                id="authPassword"
-                type="${pwdType}"
-                required
-                minlength="4"
-                placeholder="Nhập mật khẩu (tối thiểu 4 ký tự)"
-                class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
-              />
-            </div>
 
-            ${isRegister && state.userDecks.length > 0 ? `
-              <div class="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">
-                ✨ <strong>${state.userDecks.length} bộ đề</strong> bạn vừa tạo sẽ tự động được lưu vào tài khoản mới!
+              <div>
+                <div class="flex items-center justify-between mb-1">
+                  <label class="block text-xs font-bold text-slate-600 dark:text-slate-300">Mật khẩu *</label>
+                  <button type="button" onclick="toggleAuthPasswordVisibility()" class="text-[11px] font-semibold text-brand-600 dark:text-brand-400 hover:underline">
+                    ${state.auth.showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                  </button>
+                </div>
+                <input
+                  id="authPassword"
+                  type="${pwdType}"
+                  required
+                  minlength="4"
+                  placeholder="Nhập mật khẩu (tối thiểu 4 ký tự)"
+                  class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
               </div>
-            ` : ''}
 
-            <button
-              type="submit"
-              ${state.auth.loading ? 'disabled' : ''}
-              class="w-full py-3 rounded-xl ${isRegister ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-brand-600 hover:bg-brand-700'} disabled:opacity-60 text-white text-sm font-extrabold shadow-sm transition-all active:scale-95"
-            >
-              ${state.auth.loading
-                ? 'Đang xử lý...'
-                : (isRegister ? 'Tạo tài khoản & Lưu bài' : 'Đăng nhập ngay')}
-            </button>
-          </form>
+              ${isRegister && state.userDecks.length > 0 ? `
+                <div class="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">
+                  ✨ <strong>${state.userDecks.length} bộ đề</strong> bạn vừa tạo sẽ tự động được lưu vào tài khoản mới!
+                </div>
+              ` : ''}
+
+              <button
+                type="submit"
+                ${state.auth.loading ? 'disabled' : ''}
+                class="w-full py-3 rounded-xl ${isRegister ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-brand-600 hover:bg-brand-700'} disabled:opacity-60 text-white text-sm font-extrabold shadow-sm transition-all active:scale-95"
+              >
+                ${state.auth.loading
+                  ? 'Đang xử lý...'
+                  : (isRegister ? 'Tạo tài khoản & Lưu bài' : 'Đăng nhập ngay')}
+              </button>
+            </form>
+          `}
         </div>
       `);
 
@@ -1057,7 +1253,7 @@
       const isRegister = state.auth.modalTab === 'register';
       const userEl = document.getElementById('authUsername');
       const passEl = document.getElementById('authPassword');
-      const rawUsername = (userEl ? userEl.value : '').trim().replace(/\s+/g, ' ');
+      const rawUsername = (userEl ? userEl.value : '').normalize('NFC').trim().replace(/\s+/g, ' ');
       const password = passEl ? passEl.value : '';
       state.auth.draftUsername = rawUsername;
 
@@ -1082,6 +1278,9 @@
       renderAuthModal();
 
       try {
+        // Đảm bảo Firebase đã sẵn sàng nếu có cấu hình
+        await initFirebaseAndAuth();
+
         if (isRegister) {
           if (state.auth.accountsMap[usernameKey]) {
             state.auth.loading = false;
@@ -1094,6 +1293,8 @@
             const accRef = doc(db, 'artifacts', appId, 'public', 'data', 'accounts', docId);
             const existingSnap = await getDoc(accRef);
             if (existingSnap.exists()) {
+              state.auth.accountsMap[usernameKey] = existingSnap.data();
+              persistLocalState();
               state.auth.loading = false;
               state.auth.errorMsg = `Tên tài khoản "${rawUsername}" đã có người đăng ký trước đó! Hãy chọn tên khác.`;
               renderAuthModal();
@@ -1125,6 +1326,7 @@
             for (const [sDeckId, sVal] of Object.entries(guestStatsBackup)) {
               await saveStatToCloud(sDeckId, sVal);
             }
+            persistLocalState();
           } else {
             const newAccount = {
               accountId: generateId('acc'),
@@ -1148,7 +1350,7 @@
               ...d,
               accountId: newAccount.accountId,
               ownerName: newAccount.username,
-              isCloudSaved: true
+              isCloudSaved: false
             }));
             state.stats = guestStatsBackup;
             rebuildMergedDecks();
@@ -1159,8 +1361,14 @@
           closeModal();
           renderHeaderAuthButton();
           render();
-          showToast(`Đã tạo tài khoản "${rawUsername}" thành công!`, 'success');
+          showToast(
+            state.auth.cloudConnected
+              ? `Đã tạo tài khoản "${rawUsername}" và đồng bộ Cloud thành công!`
+              : `Đã tạo tài khoản "${rawUsername}" trên trình duyệt này!`,
+            'success'
+          );
         } else {
+          // ĐĂNG NHẬP
           let accountRecord = state.auth.accountsMap[usernameKey] || null;
 
           if (!accountRecord && db && state.auth.firebaseUser) {
@@ -1169,12 +1377,15 @@
             if (snap.exists()) {
               accountRecord = snap.data();
               state.auth.accountsMap[usernameKey] = accountRecord;
+              persistLocalState();
             }
           }
 
           if (!accountRecord) {
             state.auth.loading = false;
-            state.auth.errorMsg = `Không tìm thấy tài khoản "${rawUsername}". Bạn có thể chuyển sang tab "Tạo tài khoản mới"!`;
+            state.auth.errorMsg = state.auth.cloudConnected
+              ? `Không tìm thấy tài khoản "${rawUsername}". Hãy kiểm tra lại tên hoặc chuyển sang tab "Tạo tài khoản"!`
+              : `Không tìm thấy tài khoản "${rawUsername}" trên trình duyệt này. Nếu bạn tạo tài khoản ở máy khác/tab ẩn danh, hãy bấm "Kết nối Cloud" hoặc dùng tab "Nhập mã máy cũ".`;
             renderAuthModal();
             return;
           }
@@ -1203,7 +1414,214 @@
       } catch (err) {
         console.error('Lỗi xác thực tài khoản:', err);
         state.auth.loading = false;
-        state.auth.errorMsg = 'Có lỗi kết nối xảy ra, vui lòng thử lại.';
+        state.auth.errorMsg = `Lỗi kết nối: ${err.message || 'Vui lòng thử lại.'}`;
+        renderAuthModal();
+      }
+    }
+
+    /**
+     * =========================================================================
+     * 4C. CẤU HÌNH CLOUD (FIREBASE) & MÃ CHUYỂN TÀI KHOẢN GIỮA CÁC THIẾT BỊ
+     * =========================================================================
+     */
+    function openCloudSetupModal() {
+      const existingCfgStr = activeFirebaseConfig ? JSON.stringify(activeFirebaseConfig, null, 2) : '';
+      const shareableCloudUrl = activeFirebaseConfig
+        ? `${window.location.origin}${window.location.pathname}?cfg=${utf8ToBase64(JSON.stringify(activeFirebaseConfig))}`
+        : '';
+
+      openModal(`
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 animate-fade-in my-auto">
+          <div class="flex items-center justify-between">
+            <h3 class="text-lg font-extrabold text-slate-900 dark:text-white">☁ Kết nối Cloud Database (Miễn phí)</h3>
+            <button onclick="closeModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 text-xl font-bold leading-none">&times;</button>
+          </div>
+
+          <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            Khi đăng web lên GitHub Pages, dữ liệu mặc định lưu ở từng trình duyệt. Dán cấu hình <strong>Firebase Firestore (miễn phí 100%)</strong> vào đây để tài khoản và bộ đề tự động đồng bộ trên mọi thiết bị (máy tính + điện thoại):
+          </p>
+
+          <ol class="text-[11px] text-slate-600 dark:text-slate-300 space-y-1 bg-slate-50 dark:bg-slate-800/70 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 list-decimal list-inside">
+            <li>Vào <strong>console.firebase.google.com</strong> → Tạo dự án miễn phí.</li>
+            <li>Vào <strong>Build → Authentication → Sign-in method</strong> → Bật <strong>Anonymous (Ẩn danh)</strong>.</li>
+            <li>Vào <strong>Build → Firestore Database</strong> → Tạo database (chọn chế độ <strong>Test mode</strong>).</li>
+            <li>Vào <strong>Project Settings (bánh răng)</strong> → Thêm ứng dụng Web (<code>&lt;/&gt;</code>) → Copy đoạn <code>firebaseConfig</code> dán vào ô dưới:</li>
+          </ol>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Dán đoạn firebaseConfig vào đây:</label>
+            <textarea
+              id="cloudFirebaseConfigInput"
+              rows="5"
+              placeholder='const firebaseConfig = {&#10;  apiKey: "AIzaSy...",&#10;  authDomain: "...",&#10;  projectId: "..."&#10;};'
+              class="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-brand-500"
+            >${escapeHtml(existingCfgStr)}</textarea>
+          </div>
+
+          ${shareableCloudUrl ? `
+            <div class="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-2">
+              <div class="text-[11px] font-extrabold text-emerald-800 dark:text-emerald-300">
+                ✓ Đã kết nối Cloud! Gửi link này cho bạn bè hoặc mở trên điện thoại để dùng chung Cloud ngay:
+              </div>
+              <div class="flex items-center gap-2">
+                <input type="text" readonly value="${escapeHtml(shareableCloudUrl)}" class="flex-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-[11px] font-mono" />
+                <button
+                  type="button"
+                  onclick="copyTextToClipboard('${escapeHtml(shareableCloudUrl)}', 'Đã sao chép Link Web có sẵn Cloud!')"
+                  class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0"
+                >
+                  Copy Link
+                </button>
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2">
+            ${activeFirebaseConfig ? `
+              <button
+                type="button"
+                onclick="disconnectCustomCloudConfig()"
+                class="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 text-xs font-bold"
+              >
+                Ngắt kết nối Cloud
+              </button>
+            ` : '<span></span>'}
+
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="openAuthModal('login')" class="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">
+                Quay lại
+              </button>
+              <button
+                type="button"
+                onclick="saveAndConnectCustomCloudConfig()"
+                class="px-5 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs sm:text-sm font-extrabold shadow-sm"
+              >
+                Lưu &amp; Kết nối Cloud
+              </button>
+            </div>
+          </div>
+        </div>
+      `);
+    }
+
+    async function saveAndConnectCustomCloudConfig() {
+      const raw = document.getElementById('cloudFirebaseConfigInput')?.value || '';
+      const parsed = parseFirebaseConfigSnippet(raw);
+      if (!parsed) {
+        showToast('Cấu hình Firebase chưa hợp lệ (thiếu apiKey hoặc projectId).', 'error');
+        return;
+      }
+
+      try {
+        localStorage.setItem(LOCAL_STORAGE_KEYS.CUSTOM_FB, JSON.stringify(parsed));
+      } catch (e) {}
+
+      showToast('Đang kết nối tới Firebase Cloud...', 'info');
+      const ok = await initFirebaseAndAuth(true);
+      if (ok) {
+        // Nếu đang đăng nhập sẵn tài khoản local, tự động đẩy tài khoản và bài học lên Cloud luôn
+        const acc = state.auth.currentAccount;
+        if (acc && db && state.auth.firebaseUser) {
+          const accRecord = state.auth.accountsMap[acc.usernameKey];
+          if (accRecord) {
+            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'accounts', getAccountDocId(acc.usernameKey)), accRecord);
+          }
+          for (const d of state.userDecks) {
+            await saveDeckToCloud(d);
+          }
+        }
+        renderHeaderAuthButton();
+        render();
+        openCloudSetupModal();
+        showToast('Kết nối Cloud thành công! Dữ liệu đã đồng bộ lên mây.', 'success');
+      } else {
+        showToast(`Kết nối thất bại: ${state.auth.cloudError || 'Hãy kiểm tra lại cấu hình & bật Anonymous Auth.'}`, 'error');
+      }
+    }
+
+    function disconnectCustomCloudConfig() {
+      localStorage.removeItem(LOCAL_STORAGE_KEYS.CUSTOM_FB);
+      activeFirebaseConfig = null;
+      state.auth.cloudConnected = false;
+      detachFirestoreListeners();
+      renderHeaderAuthButton();
+      render();
+      openAuthModal('login');
+      showToast('Đã ngắt kết nối Cloud tùy chỉnh.', 'info');
+    }
+
+    function copyTextToClipboard(text, successMsg) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(successMsg, 'success'));
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        showToast(successMsg, 'success');
+      }
+    }
+
+    function generateAccountBackupCode() {
+      const acc = state.auth.currentAccount;
+      if (!acc) return '';
+      const record = state.auth.accountsMap[acc.usernameKey];
+      const payload = {
+        v: 2,
+        account: acc,
+        record,
+        decks: state.userDecks,
+        stats: state.stats
+      };
+      return utf8ToBase64(JSON.stringify(payload));
+    }
+
+    function handleRestoreAccountFromCode() {
+      const rawCode = document.getElementById('accountRestoreCodeInput')?.value || '';
+      if (!rawCode.trim()) {
+        state.auth.errorMsg = 'Vui lòng dán mã sao lưu tài khoản!';
+        renderAuthModal();
+        return;
+      }
+
+      try {
+        const decoded = JSON.parse(base64ToUtf8(rawCode));
+        if (!decoded || !decoded.account || !decoded.account.accountId || !decoded.account.username) {
+          throw new Error('Mã không hợp lệ');
+        }
+
+        const acc = decoded.account;
+        const key = normalizeUsernameKey(acc.usernameKey || acc.username);
+        if (decoded.record) {
+          state.auth.accountsMap[key] = decoded.record;
+        }
+        state.auth.currentAccount = {
+          accountId: acc.accountId,
+          username: acc.username,
+          usernameKey: key
+        };
+
+        if (Array.isArray(decoded.decks)) {
+          state.userDecks = decoded.decks.map((d) => ({
+            ...d,
+            accountId: acc.accountId,
+            ownerName: acc.username
+          }));
+        }
+        if (decoded.stats && typeof decoded.stats === 'object') {
+          state.stats = decoded.stats;
+        }
+
+        rebuildMergedDecks();
+        persistLocalState();
+        closeModal();
+        renderHeaderAuthButton();
+        render();
+        showToast(`Đã khôi phục tài khoản "${acc.username}" (${state.userDecks.length} bộ đề)!`, 'success');
+      } catch (e) {
+        state.auth.errorMsg = 'Mã sao lưu không hợp lệ hoặc bị thiếu ký tự. Hãy sao chép lại toàn bộ mã từ máy cũ.';
         renderAuthModal();
       }
     }
@@ -1211,9 +1629,11 @@
     function openProfileModal() {
       const acc = state.auth.currentAccount;
       if (!acc) return;
+      const isCloud = state.auth.cloudConnected;
+      const backupCode = generateAccountBackupCode();
 
       openModal(`
-        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5 animate-fade-in">
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5 animate-fade-in my-auto">
           <div class="flex items-center justify-between">
             <h3 class="text-lg font-extrabold text-slate-900 dark:text-white">Tài khoản của bạn</h3>
             <button onclick="closeModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 text-xl font-bold leading-none">&times;</button>
@@ -1225,7 +1645,9 @@
             </div>
             <div class="min-w-0 flex-1">
               <div class="font-extrabold text-base text-slate-900 dark:text-white truncate">${escapeHtml(acc.username)}</div>
-              <div class="text-xs text-slate-500 dark:text-slate-400">Tên đăng nhập duy nhất trên hệ thống</div>
+              <div class="text-xs text-slate-500 dark:text-slate-400">
+                ${isCloud ? '☁ Đã đồng bộ Cloud mọi thiết bị' : '📱 Đang lưu trên trình duyệt này'}
+              </div>
               <div class="inline-flex items-center gap-1.5 mt-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
                 <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
                 Đã lưu ${state.userDecks.length} bộ đề cá nhân
@@ -1233,7 +1655,33 @@
             </div>
           </div>
 
-          <div class="flex items-center justify-between gap-3 pt-2">
+          <!-- Transfer / Backup Account Box -->
+          <div class="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
+            <div class="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+              📲 Chuyển tài khoản &amp; bài học sang máy khác
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              Sao chép mã này để đăng nhập nhanh trên điện thoại/máy tính khác hoặc kết nối Cloud miễn phí:
+            </p>
+            <div class="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onclick="copyTextToClipboard('${escapeHtml(backupCode)}', 'Đã sao chép mã chuyển tài khoản & bài học!')"
+                class="px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold"
+              >
+                📋 Copy mã chuyển máy
+              </button>
+              <button
+                type="button"
+                onclick="openCloudSetupModal()"
+                class="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+              >
+                ☁ Cấu hình Cloud
+              </button>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-3 pt-1">
             <button
               onclick="handleLogout()"
               class="px-4 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-300 text-xs sm:text-sm font-bold transition-colors"
@@ -1338,6 +1786,7 @@
       });
 
       const totalQuestions = state.decks.reduce((acc, d) => acc + d.questions.length, 0);
+      const isCloud = state.auth.cloudConnected;
 
       return `
         <div class="space-y-8 animate-fade-in">
@@ -1345,14 +1794,22 @@
           <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs text-xs">
             ${isNamedAccountUser() ? `
               <div class="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span class="w-2.5 h-2.5 rounded-full ${isCloud ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}"></span>
                 <span>
-                  Xin chào <strong>${escapeHtml(state.auth.currentAccount.username)}</strong> — Đã lưu <strong>${state.userDecks.length} bộ đề</strong> vào tài khoản của bạn.
+                  Xin chào <strong>${escapeHtml(state.auth.currentAccount.username)}</strong> — Đã lưu <strong>${state.userDecks.length} bộ đề</strong>
+                  (${isCloud ? '☁ Đồng bộ Cloud' : '📱 Lưu trên trình duyệt này'}).
                 </span>
               </div>
-              <button onclick="openProfileModal()" class="font-bold text-brand-600 dark:text-brand-400 hover:underline">
-                Tài khoản →
-              </button>
+              <div class="flex items-center gap-3">
+                ${!isCloud ? `
+                  <button onclick="openCloudSetupModal()" class="font-bold text-amber-600 dark:text-amber-400 hover:underline">
+                    ☁ Kết nối Cloud
+                  </button>
+                ` : ''}
+                <button onclick="openProfileModal()" class="font-bold text-brand-600 dark:text-brand-400 hover:underline">
+                  Tài khoản →
+                </button>
+              </div>
             ` : `
               <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
                 <span>👤</span>
@@ -1756,7 +2213,6 @@
       const q = state.quiz.questions[state.quiz.currentIndex];
       if (!q) return;
 
-      // Trong chế độ ôn tập, nếu đã chọn rồi thì giữ nguyên để xem giải thích
       if (state.quiz.mode === 'practice' && state.quiz.answers[q.id] !== undefined) {
         return;
       }
@@ -1897,7 +2353,6 @@
 
           <!-- Main Layout: Question Card + Navigator -->
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <!-- Question Card -->
             <div class="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-7 shadow-2xs space-y-6">
               <div class="flex items-center justify-between gap-2">
                 <span class="text-xs font-extrabold uppercase tracking-wider text-brand-600 dark:text-brand-400">
@@ -1919,7 +2374,6 @@
                 ${escapeHtml(q.question)}
               </div>
 
-              <!-- Options List -->
               <div class="space-y-3">
                 ${q.options.map((opt, idx) => {
                   const isSelected = chosen === idx;
@@ -1962,7 +2416,6 @@
                 }).join('')}
               </div>
 
-              <!-- Instant Explanation in Practice Mode -->
               ${isPracticeRevealed ? `
                 <div class="p-4 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 space-y-1 animate-fade-in">
                   <div class="text-xs font-extrabold text-indigo-700 dark:text-indigo-300">
@@ -1974,7 +2427,6 @@
                 </div>
               ` : ''}
 
-              <!-- Prev / Next Footer -->
               <div class="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
                 <button
                   onclick="goToQuizQuestion(${currentIndex - 1})"
@@ -2006,7 +2458,6 @@
               </div>
             </div>
 
-            <!-- Question Palette Sidebar -->
             <aside class="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-2xs h-fit space-y-4">
               <div class="flex items-center justify-between">
                 <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -2118,7 +2569,6 @@
 
       return `
         <div class="space-y-8 animate-fade-in">
-          <!-- Score Summary Card -->
           <section class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm text-center space-y-5">
             <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 text-xs font-extrabold">
               🎉 Hoàn thành bài làm: ${escapeHtml(deckTitle)}
@@ -2174,7 +2624,6 @@
             </div>
           </section>
 
-          <!-- Detailed Review Filter & List -->
           <section class="space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <h3 class="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
@@ -2396,7 +2845,6 @@
             </div>
           </div>
 
-          <!-- Deck Metadata -->
           <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Tên bộ đề *</label>
@@ -2412,7 +2860,6 @@
             </div>
           </div>
 
-          <!-- Questions List -->
           <div class="space-y-4">
             ${questions.map((q, idx) => `
               <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
@@ -2604,25 +3051,20 @@
       const trimmed = line.trim();
       if (!trimmed) return true;
 
-      // Các dòng ngăn cách kết thúc đề
       if (/^[-=*_]{3,}\s*(HẾT|END)?\s*[-=*_]*$/i.test(trimmed)) return true;
 
-      // Các dòng tiêu đề phần, chương, chủ đề, mục, mức độ
       if (/^(PHẦN|CHƯƠNG|CHỦ ĐỀ|BÀI|MỤC|UNIT|PART|SECTION|CHAPTER)\s+([IVXLCDM]+|\d+|[A-Z])(\b|:|\.|-)/i.test(trimmed)) {
         return true;
       }
 
-      // Tiêu đề số La Mã đầu dòng: "I. NHẬN BIẾT", "II. THÔNG HIỂU"
       if (/^[IVXLCDM]+\.\s+[A-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ\s,:-]{3,}$/.test(trimmed)) {
         return true;
       }
 
-      // Tiêu đề hành chính đầu file Word
       if (/^(SỞ GD|PHÒNG GD|TRƯỜNG|BỘ GIÁO DỤC|ĐỀ THI|ĐỀ KIỂM TRA|ĐỀ ÔN TẬP|HƯỚNG DẪN CHẤM|ĐÁP ÁN CHI TIẾT|MÃ ĐỀ|THỜI GIAN LÀM BÀI|HỌ VÀ TÊN|LỚP)\b/i.test(trimmed)) {
         return true;
       }
 
-      // Dòng ngắn hoàn toàn viết HOA không chứa dấu hỏi và không phải phương án A-D
       if (
         trimmed.length >= 6 &&
         trimmed.length <= 90 &&
@@ -2640,30 +3082,24 @@
 
     function parseVietnameseExamFSM({ html = '', plainText = '', filterHeaders = true, detectBold = true }) {
       const answerKeyMap = {};
-      const lines = []; // { text, hasBoldOrUnderline }
+      const lines = [];
       let filteredHeadersCount = 0;
 
-      // GIAI ĐOẠN 1: Trích xuất HTML (giữ định dạng in đậm/gạch chân & tách bảng đáp án cuối file)
       if (html && typeof DOMParser !== 'undefined') {
         const docParser = new DOMParser().parseFromString(html, 'text/html');
 
-        // Xử lý các bảng (<table>): lấy bảng đáp án (1-A, 2-B...), bỏ bảng hành chính
         const tables = Array.from(docParser.querySelectorAll('table'));
         tables.forEach(tbl => {
           const cells = Array.from(tbl.querySelectorAll('td, th')).map(c => c.textContent.trim());
-          let foundKeysInTable = 0;
           cells.forEach((cellText, i) => {
             const pairMatch = cellText.match(/^(?:Câu\s*)?(\d{1,3})\s*[\.\-\:\)]\s*([A-D])$/i);
             if (pairMatch) {
               answerKeyMap[parseInt(pairMatch[1], 10)] = LETTERS.indexOf(pairMatch[2].toUpperCase());
-              foundKeysInTable++;
             } else if (/^(?:Câu\s*)?(\d{1,3})$/i.test(cellText) && cells[i + 1] && /^[A-D]$/i.test(cells[i + 1])) {
               const qNum = parseInt(cellText.replace(/\D/g, ''), 10);
               answerKeyMap[qNum] = LETTERS.indexOf(cells[i + 1].toUpperCase());
-              foundKeysInTable++;
             }
           });
-          // Xóa toàn bộ bảng khỏi luồng văn bản câu hỏi (dù là bảng đáp án hay bảng tiêu đề hành chính)
           tbl.remove();
         });
 
@@ -2696,8 +3132,6 @@
         });
       }
 
-      // GIAI ĐOẠN 2: Máy trạng thái hữu hạn (FSM) phân loại từng dòng
-      // Trạng thái: 'IDLE' | 'IN_QUESTION' | 'IN_OPTIONS' | 'IN_EXPLANATION' | 'IN_ANSWER_KEY'
       let stateMachine = 'IDLE';
       const parsedQuestions = [];
       let currentQ = null;
@@ -2720,7 +3154,6 @@
       for (let i = 0; i < lines.length; i++) {
         const { text, hasBoldOrUnderline } = lines[i];
 
-        // Kiểm tra khu vực Bảng đáp án cuối văn bản
         if (answerKeyHeaderRegex.test(text)) {
           commitCurrentQuestion();
           stateMachine = 'IN_ANSWER_KEY';
@@ -2735,7 +3168,6 @@
           continue;
         }
 
-        // Lọc tiêu đề Phần / Chương / Đề thi để không bao giờ dính vào câu hỏi hay đáp án
         if (filterHeaders && isSectionOrHeaderLine(text)) {
           commitCurrentQuestion();
           stateMachine = 'IDLE';
@@ -2743,7 +3175,6 @@
           continue;
         }
 
-        // Nhận diện bắt đầu câu hỏi mới
         const qMatch = text.match(qStartRegex) || (stateMachine !== 'IN_QUESTION' ? text.match(numDotStartRegex) : null);
         if (qMatch) {
           commitCurrentQuestion();
@@ -2764,7 +3195,6 @@
           continue;
         }
 
-        // Nhận diện dòng "Đáp án: B" hoặc "Đáp án: B - Giải thích..."
         const ansMatch = text.match(inlineAnsLineRegex);
         if (ansMatch) {
           currentQ.correctIndex = LETTERS.indexOf(ansMatch[1].toUpperCase());
@@ -2777,7 +3207,6 @@
           continue;
         }
 
-        // Nhận diện dòng bắt đầu Giải thích / Lời giải
         const expMatch = text.match(explanationStartRegex);
         if (expMatch) {
           stateMachine = 'IN_EXPLANATION';
@@ -2789,13 +3218,11 @@
           continue;
         }
 
-        // Nếu đang ở trạng thái IN_EXPLANATION thì gom toàn bộ dòng tiếp theo vào giải thích
         if (stateMachine === 'IN_EXPLANATION') {
           currentQ.explanation = currentQ.explanation ? `${currentQ.explanation}\n${text}` : text;
           continue;
         }
 
-        // Tách nhiều phương án nằm trên cùng 1 dòng (ví dụ: "A. 10   B. 20   C. 30   D. 40")
         const multiOptChunks = text.split(/(?=(?:^|\s{2,}|\t)\*?[A-D]\*?[\.\)\:])/g).map(s => s.trim()).filter(Boolean);
         if (multiOptChunks.length >= 2 && multiOptChunks.every(chunk => singleOptRegex.test(chunk))) {
           stateMachine = 'IN_OPTIONS';
@@ -2815,7 +3242,6 @@
           continue;
         }
 
-        // Nhận diện 1 phương án trên 1 dòng ("A. ...", "*B. ...", "C) ...")
         const optMatch = text.match(singleOptRegex);
         if (optMatch) {
           stateMachine = 'IN_OPTIONS';
@@ -2831,7 +3257,6 @@
           continue;
         }
 
-        // Nối dòng tiếp theo vào câu hỏi hoặc phương án đang mở
         if (stateMachine === 'IN_QUESTION') {
           currentQ.questionText = currentQ.questionText ? `${currentQ.questionText}\n${text}` : text;
         } else if (stateMachine === 'IN_OPTIONS') {
@@ -2850,7 +3275,6 @@
 
       commitCurrentQuestion();
 
-      // GIAI ĐOẠN 3: Hậu xử lý & đối chiếu bảng đáp án cuối file
       const finalized = parsedQuestions.map((item, idx) => {
         const mappedKey = answerKeyMap[item.qNum] !== undefined ? answerKeyMap[item.qNum] : answerKeyMap[idx + 1];
         let finalCorrect = item.correctIndex;
@@ -2858,7 +3282,6 @@
           finalCorrect = mappedKey;
         }
 
-        // Cắt sạch nếu "Giải thích:" hoặc "Đáp án:" còn dính ở cuối phương án D
         const cleanOptions = item.options.map((opt, oIdx) => {
           let cleaned = opt || '';
           const inlineExp = cleaned.match(/\s+(?:Giải thích|Lời giải|Hướng dẫn giải)\s*[\:\.\-]\s*(.+)$/i);
@@ -3044,7 +3467,6 @@
 
       return `
         <div class="space-y-6 animate-fade-in">
-          <!-- Top Header -->
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 class="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
@@ -3064,7 +3486,6 @@
             </div>
           </div>
 
-          <!-- Upload / Paste Box -->
           <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-5">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div class="inline-flex p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
@@ -3082,7 +3503,6 @@
                 </button>
               </div>
 
-              <!-- Smart Parser Toggles -->
               <div class="flex flex-wrap items-center gap-4 text-xs">
                 <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-300">
                   <input type="checkbox" ${filterHeaders ? 'checked' : ''} onchange="toggleWordParserOption('filterHeaders')" class="w-4 h-4 rounded text-brand-600" />
@@ -3136,10 +3556,8 @@
             `}
           </div>
 
-          <!-- Preview & Quick Edit Section -->
           ${parsedQuestions.length > 0 ? `
             <div class="space-y-5">
-              <!-- Stats & Deck Info Bar -->
               <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-3">
                   <div class="flex flex-wrap items-center gap-2 text-xs">
@@ -3219,7 +3637,6 @@
                 </div>
               </div>
 
-              <!-- Parsed Question Cards (3 Clear Zones: Question, Options A-D, Explanation) -->
               <div class="space-y-4">
                 ${visibleQuestions.map(({ q, idx }) => {
                   const isMissing = q.correctIndex < 0 || q.correctIndex > 3;
@@ -3245,7 +3662,6 @@
                         </button>
                       </div>
 
-                      <!-- Zone 1: Question -->
                       <div>
                         <label class="block text-[11px] font-bold text-slate-400 mb-1">1. Nội dung câu hỏi</label>
                         <textarea
@@ -3255,7 +3671,6 @@
                         >${escapeHtml(q.question)}</textarea>
                       </div>
 
-                      <!-- Zone 2: 4 Options -->
                       <div>
                         <label class="block text-[11px] font-bold text-slate-400 mb-1.5">2. Các phương án (bấm chữ cái để chọn đáp án đúng)</label>
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -3286,7 +3701,6 @@
                         </div>
                       </div>
 
-                      <!-- Zone 3: Explanation -->
                       <div>
                         <label class="block text-[11px] font-bold text-slate-400 mb-1">3. Giải thích chi tiết</label>
                         <textarea
@@ -3609,6 +4023,11 @@
       handleAuthUsernameInput,
       handleAuthFormSubmit,
       toggleAuthPasswordVisibility,
+      openCloudSetupModal,
+      saveAndConnectCustomCloudConfig,
+      disconnectCustomCloudConfig,
+      copyTextToClipboard,
+      handleRestoreAccountFromCode,
       openProfileModal,
       handleLogout
     });
