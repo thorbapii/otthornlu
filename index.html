@@ -151,6 +151,9 @@
           </svg>
         </button>
 
+        <!-- Account / Auth Status Button -->
+        <div id="headerAuthArea" class="flex items-center"></div>
+
         <button
           onclick="toggleTheme()"
           title="Chuyển giao diện Sáng / Tối"
@@ -175,29 +178,60 @@
     OTThorNLU — Nền tảng ôn luyện trắc nghiệm thông minh &amp; trích xuất đề từ file Word (.docx)
   </footer>
 
-  <!-- Modal Container (Exam Setup / Confirm Dialog / Quick Paste) -->
+  <!-- Modal Container -->
   <div id="modalContainer" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"></div>
 
   <!-- Toast Container -->
   <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
 
-  <script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import {
+      getAuth,
+      signInAnonymously,
+      signInWithCustomToken,
+      createUserWithEmailAndPassword,
+      signInWithEmailAndPassword,
+      updateProfile,
+      signOut,
+      onAuthStateChanged
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import {
+      getFirestore,
+      doc,
+      setDoc,
+      deleteDoc,
+      onSnapshot,
+      collection
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    /**
+     * =========================================================================
+     * 0. KHỞI TẠO FIREBASE AUTH & CLOUD FIRESTORE
+     * =========================================================================
+     */
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'otthornlu-default-app';
+    const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+
+    let firebaseApp = null;
+    let auth = null;
+    let db = null;
+    let unsubDecksListener = null;
+    let unsubStatsListener = null;
+
     /**
      * =========================================================================
      * 1. HẰNG SỐ & DỮ LIỆU MẪU BAN ĐẦU
      * =========================================================================
      */
-    const STORAGE_KEYS = {
-      DECKS: 'quizmaster_vn_decks_v1',
-      STATS: 'quizmaster_vn_stats_v1',
-      THEME: 'quizmaster_vn_theme_v1'
-    };
-
     const LETTERS = ['A', 'B', 'C', 'D'];
+    const LOCAL_DECKS_KEY = 'otthornlu_guest_decks_v1';
+    const LOCAL_STATS_KEY = 'otthornlu_guest_stats_v1';
 
     const SAMPLE_DECKS = [
       {
         id: 'deck_science_vn',
+        isSample: true,
         title: 'Kiến thức chung & Khoa học',
         category: 'Khoa học tự nhiên',
         description: 'Tổng hợp các câu hỏi trắc nghiệm thú vị về địa lý, vật lý, sinh học và thiên văn học.',
@@ -248,6 +282,7 @@
       },
       {
         id: 'deck_english_vn',
+        isSample: true,
         title: 'Tiếng Anh giao tiếp & Ngữ pháp',
         category: 'Ngoại ngữ',
         description: 'Ôn luyện các cấu trúc thì, giới từ, câu điều kiện và từ vựng thông dụng trong tiếng Anh.',
@@ -298,6 +333,7 @@
       },
       {
         id: 'deck_it_vn',
+        isSample: true,
         title: 'Tin học & Lập trình cơ bản',
         category: 'Công nghệ thông tin',
         description: 'Kiến thức nền tảng về mạng máy tính, cấu trúc dữ liệu, HTML/CSS/JavaScript và hệ điều hành.',
@@ -355,10 +391,22 @@
      */
     let state = {
       view: 'home', // 'home' | 'quiz' | 'result' | 'editor' | 'word_import'
+      userDecks: [],
       decks: [],
       stats: {},
       searchQuery: '',
       selectedCategory: 'Tất cả',
+
+      // Auth & Cloud Sync State
+      auth: {
+        user: null,
+        isReady: false,
+        isSyncing: false,
+        modalTab: 'login', // 'login' | 'register'
+        errorMsg: '',
+        loading: false,
+        showPassword: false
+      },
 
       // Quiz Session State
       quiz: null,
@@ -378,7 +426,7 @@
         deckTitle: '',
         category: 'Đề từ Word',
         description: '',
-        questions: [], // { id, number, question, options: [4], correctIndex: number | null, explanation, detectMethod }
+        questions: [],
         filterMissingOnly: false,
         filterHeaders: true,
         detectFormatting: true,
@@ -391,13 +439,9 @@
 
     /**
      * =========================================================================
-     * 3. TIỆN ÍCH CHUNG (UTILITIES)
+     * 3. CÁC HÀM TIỆN ÍCH CHUNG (UTILITY HELPERS)
      * =========================================================================
      */
-    function generateId(prefix) {
-      return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    }
-
     function escapeHtml(str) {
       if (str === null || str === undefined) return '';
       return String(str)
@@ -408,37 +452,55 @@
         .replace(/'/g, '&#39;');
     }
 
-    function formatTimeSeconds(totalSec) {
-      const sec = Math.max(0, Math.floor(totalSec));
-      const m = Math.floor(sec / 60);
-      const s = sec % 60;
-      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    function generateId(prefix = 'id') {
+      return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     }
 
-    function shuffleArray(arr) {
-      const copy = [...arr];
+    function shuffleArray(array) {
+      const copy = [...array];
       for (let i = copy.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
-        const temp = copy[i];
-        copy[i] = copy[j];
-        copy[j] = temp;
+        [copy[i], copy[j]] = [copy[j], copy[i]];
       }
       return copy;
     }
 
-    function showToast(message, type) {
+    function formatTimeSeconds(totalSec) {
+      const safeSec = Math.max(0, Math.floor(totalSec || 0));
+      const mins = Math.floor(safeSec / 60);
+      const secs = safeSec % 60;
+      return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+
+    function openModal(html) {
+      const container = document.getElementById('modalContainer');
+      if (!container) return;
+      container.innerHTML = html;
+      container.classList.remove('hidden');
+      container.classList.add('flex');
+    }
+
+    function closeModal() {
+      const container = document.getElementById('modalContainer');
+      if (!container) return;
+      container.classList.add('hidden');
+      container.classList.remove('flex');
+      container.innerHTML = '';
+    }
+
+    function showToast(message, type = 'info') {
       const container = document.getElementById('toastContainer');
       if (!container) return;
 
-      const colorMap = {
+      const styles = {
         success: 'bg-emerald-600 text-white border-emerald-500',
         error: 'bg-rose-600 text-white border-rose-500',
         warning: 'bg-amber-500 text-slate-950 border-amber-400',
-        info: 'bg-slate-800 text-white border-slate-700'
+        info: 'bg-slate-900 dark:bg-slate-800 text-white border-slate-700'
       };
 
       const toast = document.createElement('div');
-      toast.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-lg text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 animate-fade-in ${colorMap[type] || colorMap.info}`;
+      toast.className = `pointer-events-auto px-4 py-3 rounded-2xl border shadow-lg text-xs sm:text-sm font-semibold animate-fade-in flex items-center justify-between gap-3 ${styles[type] || styles.info}`;
       toast.innerHTML = `
         <span>${escapeHtml(message)}</span>
         <button onclick="this.parentElement.remove()" class="opacity-75 hover:opacity-100 font-bold text-base leading-none">&times;</button>
@@ -452,90 +514,556 @@
       }, 4200);
     }
 
-    function closeModal() {
-      const modal = document.getElementById('modalContainer');
-      if (modal) {
-        modal.classList.add('hidden');
-        modal.classList.remove('flex');
-        modal.innerHTML = '';
-      }
-    }
-
-    function openModal(htmlContent) {
-      const modal = document.getElementById('modalContainer');
-      if (!modal) return;
-      modal.innerHTML = htmlContent;
-      modal.classList.remove('hidden');
-      modal.classList.add('flex');
-    }
-
     /**
      * =========================================================================
-     * 4. LƯU TRỮ LOCALSTORAGE & GIAO DIỆN SÁNG/TỐI
+     * 4. ĐỒNG BỘ DỮ LIỆU CLOUD FIRESTORE & XÁC THỰC TÀI KHOẢN
      * =========================================================================
      */
+    function rebuildMergedDecks() {
+      const builtInSamples = JSON.parse(JSON.stringify(SAMPLE_DECKS));
+      state.decks = [...state.userDecks, ...builtInSamples];
+    }
+
+    function saveLocalFallbackData() {
+      try {
+        localStorage.setItem(LOCAL_DECKS_KEY, JSON.stringify(state.userDecks));
+        localStorage.setItem(LOCAL_STATS_KEY, JSON.stringify(state.stats));
+      } catch (e) {
+        // Bỏ qua nếu trình duyệt chặn localStorage
+      }
+    }
+
     function loadAppData() {
       try {
-        const savedDecks = localStorage.getItem(STORAGE_KEYS.DECKS);
+        const savedDecks = localStorage.getItem(LOCAL_DECKS_KEY);
+        const savedStats = localStorage.getItem(LOCAL_STATS_KEY);
         if (savedDecks) {
           const parsed = JSON.parse(savedDecks);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            state.decks = parsed;
+          if (Array.isArray(parsed)) state.userDecks = parsed;
+        }
+        if (savedStats) {
+          const parsedStats = JSON.parse(savedStats);
+          if (parsedStats && typeof parsedStats === 'object') state.stats = parsedStats;
+        }
+      } catch (e) {
+        // Bỏ qua lỗi đọc cache cục bộ
+      }
+
+      rebuildMergedDecks();
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      if (prefersDark) {
+        document.documentElement.classList.add('dark');
+      } else {
+        document.documentElement.classList.remove('dark');
+      }
+    }
+
+    async function initFirebaseAndAuth() {
+      if (!firebaseConfig) {
+        state.auth.isReady = true;
+        renderHeaderAuthButton();
+        return;
+      }
+
+      try {
+        firebaseApp = initializeApp(firebaseConfig);
+        auth = getAuth(firebaseApp);
+        db = getFirestore(firebaseApp);
+
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+
+        onAuthStateChanged(auth, (user) => {
+          state.auth.user = user || null;
+          state.auth.isReady = true;
+          renderHeaderAuthButton();
+
+          if (user) {
+            subscribeUserFirestoreData(user.uid);
           } else {
-            state.decks = JSON.parse(JSON.stringify(SAMPLE_DECKS));
-            saveDecks();
+            detachFirestoreListeners();
+            state.userDecks = [];
+            state.stats = {};
+            rebuildMergedDecks();
+            render();
           }
-        } else {
-          state.decks = JSON.parse(JSON.stringify(SAMPLE_DECKS));
-          saveDecks();
-        }
-      } catch (e) {
-        console.error('Lỗi đọc decks từ localStorage:', e);
-        state.decks = JSON.parse(JSON.stringify(SAMPLE_DECKS));
-      }
-
-      try {
-        const savedStats = localStorage.getItem(STORAGE_KEYS.STATS);
-        state.stats = savedStats ? JSON.parse(savedStats) : {};
-      } catch (e) {
-        state.stats = {};
-      }
-
-      try {
-        const savedTheme = localStorage.getItem(STORAGE_KEYS.THEME);
-        const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-        if (savedTheme === 'dark' || (!savedTheme && prefersDark)) {
-          document.documentElement.classList.add('dark');
-        } else {
-          document.documentElement.classList.remove('dark');
-        }
-      } catch (e) {
-        // Ignore theme storage error
+        });
+      } catch (err) {
+        console.error('Lỗi khởi tạo Firebase:', err);
+        state.auth.isReady = true;
+        renderHeaderAuthButton();
       }
     }
 
-    function saveDecks() {
-      try {
-        localStorage.setItem(STORAGE_KEYS.DECKS, JSON.stringify(state.decks));
-      } catch (e) {
-        showToast('Không thể lưu bộ đề vào bộ nhớ trình duyệt.', 'error');
+    function detachFirestoreListeners() {
+      if (unsubDecksListener) {
+        unsubDecksListener();
+        unsubDecksListener = null;
+      }
+      if (unsubStatsListener) {
+        unsubStatsListener();
+        unsubStatsListener = null;
       }
     }
 
-    function saveStats() {
+    function subscribeUserFirestoreData(userId) {
+      if (!db || !userId) return;
+      detachFirestoreListeners();
+      state.auth.isSyncing = true;
+
+      const userDecksCol = collection(db, 'artifacts', appId, 'users', userId, 'decks');
+      unsubDecksListener = onSnapshot(
+        userDecksCol,
+        (snapshot) => {
+          const loaded = [];
+          snapshot.forEach((docSnap) => {
+            const data = docSnap.data();
+            if (data && data.title && Array.isArray(data.questions)) {
+              loaded.push({
+                ...data,
+                id: docSnap.id,
+                isSample: false,
+                isCloudSaved: true
+              });
+            }
+          });
+          loaded.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+          state.userDecks = loaded;
+          state.auth.isSyncing = false;
+          rebuildMergedDecks();
+          render();
+        },
+        (error) => {
+          console.error('Lỗi đồng bộ danh sách bộ đề:', error);
+          state.auth.isSyncing = false;
+        }
+      );
+
+      const userStatsCol = collection(db, 'artifacts', appId, 'users', userId, 'stats');
+      unsubStatsListener = onSnapshot(
+        userStatsCol,
+        (snapshot) => {
+          const nextStats = {};
+          snapshot.forEach((docSnap) => {
+            nextStats[docSnap.id] = docSnap.data();
+          });
+          state.stats = nextStats;
+          render();
+        },
+        (error) => {
+          console.error('Lỗi đồng bộ điểm số:', error);
+        }
+      );
+    }
+
+    async function saveDeckToCloud(deckObj) {
+      const now = Date.now();
+      const payload = {
+        ...deckObj,
+        isSample: false,
+        isCloudSaved: Boolean(db && state.auth.user),
+        createdAt: deckObj.createdAt || now,
+        updatedAt: now
+      };
+
+      const existingIdx = state.userDecks.findIndex((d) => d.id === payload.id);
+      if (existingIdx !== -1) {
+        state.userDecks[existingIdx] = payload;
+      } else {
+        state.userDecks.unshift(payload);
+      }
+      rebuildMergedDecks();
+      saveLocalFallbackData();
+
+      if (!db || !state.auth.user) return;
       try {
-        localStorage.setItem(STORAGE_KEYS.STATS, JSON.stringify(state.stats));
-      } catch (e) {
-        console.error('Lỗi lưu thống kê:', e);
+        const deckDocRef = doc(db, 'artifacts', appId, 'users', state.auth.user.uid, 'decks', payload.id);
+        await setDoc(deckDocRef, payload);
+      } catch (err) {
+        console.error('Lỗi lưu bộ đề lên đám mây:', err);
+        showToast('Không thể đồng bộ bộ đề lên đám mây lúc này.', 'error');
+      }
+    }
+
+    async function saveStatToCloud(deckId, statData) {
+      state.stats[deckId] = statData;
+      saveLocalFallbackData();
+
+      if (!db || !state.auth.user) return;
+      try {
+        const statDocRef = doc(db, 'artifacts', appId, 'users', state.auth.user.uid, 'stats', deckId);
+        await setDoc(statDocRef, statData);
+      } catch (err) {
+        console.error('Lỗi lưu điểm số lên đám mây:', err);
       }
     }
 
     function toggleTheme() {
-      const isDark = document.documentElement.classList.toggle('dark');
+      document.documentElement.classList.toggle('dark');
+    }
+
+    /**
+     * =========================================================================
+     * 4B. GIAO DIỆN & LOGIC ĐĂNG NHẬP / ĐĂNG KÝ TÀI KHOẢN
+     * =========================================================================
+     */
+    function isNamedAccountUser() {
+      const u = state.auth.user;
+      return Boolean(u && !u.isAnonymous && u.email);
+    }
+
+    function renderHeaderAuthButton() {
+      const container = document.getElementById('headerAuthArea');
+      if (!container) return;
+
+      const u = state.auth.user;
+      if (isNamedAccountUser()) {
+        const displayName = u.displayName || u.email.split('@')[0];
+        const initial = displayName.charAt(0).toUpperCase();
+        container.innerHTML = `
+          <button
+            onclick="openProfileModal()"
+            title="Tài khoản của bạn: ${escapeHtml(u.email)}"
+            class="inline-flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-brand-50 hover:bg-brand-100 dark:bg-brand-950/60 dark:hover:bg-brand-900/60 border border-brand-200 dark:border-brand-800 text-brand-700 dark:text-brand-300 text-xs font-bold transition-all"
+          >
+            <span class="w-6 h-6 rounded-lg bg-brand-600 text-white flex items-center justify-center text-xs font-extrabold">
+              ${escapeHtml(initial)}
+            </span>
+            <span class="hidden md:inline max-w-[110px] truncate">${escapeHtml(displayName)}</span>
+            <span class="w-2 h-2 rounded-full bg-emerald-500" title="Đã kết nối lưu trữ đám mây"></span>
+          </button>
+        `;
+      } else {
+        container.innerHTML = `
+          <button
+            onclick="openAuthModal('login')"
+            class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-bold transition-colors"
+          >
+            <svg class="w-4 h-4 text-brand-600 dark:text-brand-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />
+            </svg>
+            <span class="hidden sm:inline">Đăng nhập</span>
+          </button>
+        `;
+      }
+    }
+
+    function openAuthModal(defaultTab) {
+      state.auth.modalTab = defaultTab || 'login';
+      state.auth.errorMsg = '';
+      state.auth.loading = false;
+      renderAuthModal();
+    }
+
+    function switchAuthModalTab(tab) {
+      state.auth.modalTab = tab;
+      state.auth.errorMsg = '';
+      renderAuthModal();
+    }
+
+    function toggleAuthPasswordVisibility() {
+      state.auth.showPassword = !state.auth.showPassword;
+      renderAuthModal();
+    }
+
+    function renderAuthModal() {
+      const isRegister = state.auth.modalTab === 'register';
+      const pwdType = state.auth.showPassword ? 'text' : 'password';
+
+      openModal(`
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl space-y-5 animate-fade-in">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-brand-600 text-white flex items-center justify-center font-extrabold text-sm">
+                OT
+              </div>
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900 dark:text-white">
+                  ${isRegister ? 'Đăng ký tài khoản mới' : 'Đăng nhập OTThorNLU'}
+                </h3>
+                <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                  Lưu bộ đề &amp; lịch sử điểm số trên mọi thiết bị
+                </p>
+              </div>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 text-xl font-bold leading-none">&times;</button>
+          </div>
+
+          <!-- Switch Tabs -->
+          <div class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
+            <button
+              type="button"
+              onclick="switchAuthModalTab('login')"
+              class="py-2 rounded-xl text-xs font-extrabold transition-all ${!isRegister ? 'bg-white dark:bg-slate-700 text-brand-600 dark:text-brand-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'}"
+            >
+              Đăng nhập
+            </button>
+            <button
+              type="button"
+              onclick="switchAuthModalTab('register')"
+              class="py-2 rounded-xl text-xs font-extrabold transition-all ${isRegister ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'}"
+            >
+              Đăng ký miễn phí
+            </button>
+          </div>
+
+          ${state.auth.errorMsg ? `
+            <div class="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
+              ⚠ ${escapeHtml(state.auth.errorMsg)}
+            </div>
+          ` : ''}
+
+          <form onsubmit="handleAuthFormSubmit(event)" class="space-y-3.5">
+            ${isRegister ? `
+              <div>
+                <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Tên hiển thị *</label>
+                <input
+                  id="authDisplayName"
+                  type="text"
+                  required
+                  placeholder="Ví dụ: Nguyễn Văn A"
+                  class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+              </div>
+            ` : ''}
+
+            <div>
+              <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Email *</label>
+              <input
+                id="authEmail"
+                type="email"
+                required
+                placeholder="ban@example.com"
+                class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <label class="block text-xs font-bold text-slate-600 dark:text-slate-300">Mật khẩu *</label>
+                <button type="button" onclick="toggleAuthPasswordVisibility()" class="text-[11px] font-semibold text-brand-600 dark:text-brand-400 hover:underline">
+                  ${state.auth.showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                </button>
+              </div>
+              <input
+                id="authPassword"
+                type="${pwdType}"
+                required
+                minlength="6"
+                placeholder="Tối thiểu 6 ký tự"
+                class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+            </div>
+
+            ${isRegister ? `
+              <div>
+                <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Nhập lại mật khẩu *</label>
+                <input
+                  id="authConfirmPassword"
+                  type="${pwdType}"
+                  required
+                  minlength="6"
+                  placeholder="Nhập lại mật khẩu"
+                  class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+              </div>
+              ${state.userDecks.length > 0 ? `
+                <div class="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">
+                  ✨ <strong>${state.userDecks.length} bộ đề</strong> bạn vừa tạo trong phiên này sẽ tự động được chuyển vào tài khoản mới!
+                </div>
+              ` : ''}
+            ` : ''}
+
+            <button
+              type="submit"
+              ${state.auth.loading ? 'disabled' : ''}
+              class="w-full py-3 rounded-xl bg-brand-600 hover:bg-brand-700 disabled:opacity-60 text-white text-sm font-extrabold shadow-sm transition-all active:scale-95"
+            >
+              ${state.auth.loading
+                ? 'Đang xử lý...'
+                : (isRegister ? 'Tạo tài khoản & Lưu bài' : 'Đăng nhập ngay')}
+            </button>
+          </form>
+        </div>
+      `);
+    }
+
+    async function handleAuthFormSubmit(event) {
+      event.preventDefault();
+      if (!auth) {
+        state.auth.errorMsg = 'Dịch vụ tài khoản đám mây chưa được cấu hình trên tên miền này.';
+        renderAuthModal();
+        return;
+      }
+
+      const isRegister = state.auth.modalTab === 'register';
+      const emailEl = document.getElementById('authEmail');
+      const passEl = document.getElementById('authPassword');
+      const email = (emailEl ? emailEl.value : '').trim();
+      const password = passEl ? passEl.value : '';
+
+      if (isRegister) {
+        const nameEl = document.getElementById('authDisplayName');
+        const confirmEl = document.getElementById('authConfirmPassword');
+        const displayName = (nameEl ? nameEl.value : '').trim();
+        const confirmPass = confirmEl ? confirmEl.value : '';
+
+        if (!displayName) {
+          state.auth.errorMsg = 'Vui lòng nhập tên hiển thị của bạn.';
+          renderAuthModal();
+          return;
+        }
+        if (password !== confirmPass) {
+          state.auth.errorMsg = 'Mật khẩu nhập lại chưa khớp!';
+          renderAuthModal();
+          return;
+        }
+
+        state.auth.loading = true;
+        state.auth.errorMsg = '';
+        renderAuthModal();
+
+        const guestDecksBackup = JSON.parse(JSON.stringify(state.userDecks));
+        const guestStatsBackup = JSON.parse(JSON.stringify(state.stats));
+
+        try {
+          const userCred = await createUserWithEmailAndPassword(auth, email, password);
+          await updateProfile(userCred.user, { displayName });
+
+          if (db && userCred.user) {
+            for (const gDeck of guestDecksBackup) {
+              const deckRef = doc(db, 'artifacts', appId, 'users', userCred.user.uid, 'decks', gDeck.id);
+              await setDoc(deckRef, { ...gDeck, isCloudSaved: true, updatedAt: Date.now() });
+            }
+            for (const [sDeckId, sVal] of Object.entries(guestStatsBackup)) {
+              const statRef = doc(db, 'artifacts', appId, 'users', userCred.user.uid, 'stats', sDeckId);
+              await setDoc(statRef, sVal);
+            }
+          }
+
+          state.auth.loading = false;
+          closeModal();
+          renderHeaderAuthButton();
+          showToast(`Chào mừng ${displayName}! Tài khoản đã được tạo và đồng bộ dữ liệu.`, 'success');
+        } catch (err) {
+          state.auth.loading = false;
+          state.auth.errorMsg = mapFirebaseAuthError(err);
+          renderAuthModal();
+        }
+      } else {
+        state.auth.loading = true;
+        state.auth.errorMsg = '';
+        renderAuthModal();
+
+        try {
+          await signInWithEmailAndPassword(auth, email, password);
+          state.auth.loading = false;
+          closeModal();
+          renderHeaderAuthButton();
+          showToast('Đăng nhập thành công! Đã tải các bộ đề đã lưu của bạn.', 'success');
+        } catch (err) {
+          state.auth.loading = false;
+          state.auth.errorMsg = mapFirebaseAuthError(err);
+          renderAuthModal();
+        }
+      }
+    }
+
+    function mapFirebaseAuthError(err) {
+      const code = err && err.code ? err.code : '';
+      if (code === 'auth/email-already-in-use') return 'Email này đã được đăng ký. Hãy chuyển sang tab Đăng nhập!';
+      if (code === 'auth/invalid-email') return 'Địa chỉ email không hợp lệ.';
+      if (code === 'auth/weak-password') return 'Mật khẩu quá yếu (cần ít nhất 6 ký tự).';
+      if (code === 'auth/user-not-found' || code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+        return 'Email hoặc mật khẩu chưa chính xác.';
+      }
+      if (code === 'auth/operation-not-allowed') {
+        return 'Tính năng đăng nhập Email/Mật khẩu chưa được bật trong bảng điều khiển Firebase của dự án.';
+      }
+      if (code === 'auth/too-many-requests') {
+        return 'Bạn thử đăng nhập quá nhiều lần. Vui lòng đợi ít phút rồi thử lại.';
+      }
+      return err && err.message ? err.message : 'Có lỗi xác thực xảy ra, vui lòng thử lại.';
+    }
+
+    function openProfileModal() {
+      const u = state.auth.user;
+      if (!u) return;
+
+      const displayName = u.displayName || (u.email ? u.email.split('@')[0] : 'Người dùng');
+      openModal(`
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5 animate-fade-in">
+          <div class="flex items-center justify-between">
+            <h3 class="text-lg font-extrabold text-slate-900 dark:text-white">Thông tin tài khoản</h3>
+            <button onclick="closeModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 text-xl font-bold leading-none">&times;</button>
+          </div>
+
+          <div class="flex items-center gap-3.5 p-4 rounded-2xl bg-brand-50/70 dark:bg-brand-950/40 border border-brand-100 dark:border-brand-900/50">
+            <div class="w-12 h-12 rounded-2xl bg-brand-600 text-white flex items-center justify-center font-extrabold text-lg shrink-0">
+              ${escapeHtml(displayName.charAt(0).toUpperCase())}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="font-extrabold text-slate-900 dark:text-white truncate">${escapeHtml(displayName)}</div>
+              <div class="text-xs text-slate-600 dark:text-slate-300 truncate">${escapeHtml(u.email || '')}</div>
+              <div class="inline-flex items-center gap-1.5 mt-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                Đã bật đồng bộ đám mây (${state.userDecks.length} bộ đề đã lưu)
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <label class="block text-[11px] font-bold uppercase text-slate-500">Mã định danh người dùng (User ID)</label>
+            <div class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-mono text-slate-700 dark:text-slate-300">
+              <span id="profileFullUserId" class="truncate flex-1 select-all">${escapeHtml(u.uid)}</span>
+              <button onclick="copyUserIdToClipboard()" class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-700 hover:bg-slate-50 text-[11px] font-sans font-bold shadow-2xs shrink-0">
+                Sao chép
+              </button>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-3 pt-2">
+            <button
+              onclick="handleLogout()"
+              class="px-4 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-300 text-xs sm:text-sm font-bold transition-colors"
+            >
+              Đăng xuất
+            </button>
+            <button
+              onclick="closeModal()"
+              class="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs sm:text-sm font-bold"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    function copyUserIdToClipboard() {
+      const u = state.auth.user;
+      if (!u) return;
+      const tempInput = document.createElement('input');
+      tempInput.value = u.uid;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      document.execCommand('copy');
+      tempInput.remove();
+      showToast('Đã sao chép User ID!', 'success');
+    }
+
+    async function handleLogout() {
+      if (!auth) return;
       try {
-        localStorage.setItem(STORAGE_KEYS.THEME, isDark ? 'dark' : 'light');
-      } catch (e) {
-        // Ignore
+        await signOut(auth);
+        closeModal();
+        showToast('Đã đăng xuất tài khoản.', 'info');
+        await signInAnonymously(auth);
+      } catch (err) {
+        showToast('Lỗi khi đăng xuất.', 'error');
       }
     }
 
@@ -606,16 +1134,7 @@
      */
     function renderHomeView() {
       const categories = ['Tất cả', ...Array.from(new Set(state.decks.map(d => d.category || 'Chung')))];
-      const query = state.searchQuery.trim().toLowerCase();
-
-      const filteredDecks = state.decks.filter(d => {
-        const matchCat = state.selectedCategory === 'Tất cả' || (d.category || 'Chung') === state.selectedCategory;
-        const matchQuery = !query ||
-          d.title.toLowerCase().includes(query) ||
-          (d.description || '').toLowerCase().includes(query) ||
-          (d.category || '').toLowerCase().includes(query);
-        return matchCat && matchQuery;
-      });
+      const filteredDecks = getFilteredHomeDecks();
 
       const totalQuestions = state.decks.reduce((acc, d) => acc + (d.questions ? d.questions.length : 0), 0);
       const playedDeckIds = Object.keys(state.stats);
@@ -625,6 +1144,34 @@
 
       return `
         <div class="space-y-8 animate-fade-in">
+          <!-- Account Cloud Status Bar -->
+          <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs text-xs">
+            ${isNamedAccountUser() ? `
+              <div class="flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span>
+                  Xin chào <strong>${escapeHtml(state.auth.user.displayName || state.auth.user.email)}</strong> — Đã lưu <strong>${state.userDecks.length} bộ đề cá nhân</strong> lên đám mây.
+                </span>
+              </div>
+              <button onclick="openProfileModal()" class="font-bold text-brand-600 dark:text-brand-400 hover:underline">
+                Quản lý tài khoản →
+              </button>
+            ` : `
+              <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                <span>☁️</span>
+                <span>Bạn đang dùng chế độ Khách. <strong>Đăng nhập / Đăng ký</strong> để lưu bộ đề và điểm số của bạn trên mọi thiết bị!</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button onclick="openAuthModal('login')" class="px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold transition-colors">
+                  Đăng nhập
+                </button>
+                <button onclick="openAuthModal('register')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-colors">
+                  Đăng ký
+                </button>
+              </div>
+            `}
+          </div>
+
           <!-- Hero Word Import Banner -->
           <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-brand-600 via-indigo-600 to-emerald-600 text-white p-6 sm:p-8 shadow-lg">
             <div class="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
@@ -730,10 +1277,21 @@
                     <article class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-4">
                       <div class="space-y-2.5">
                         <div class="flex items-center justify-between gap-2">
-                          <span class="px-2.5 py-1 rounded-lg bg-brand-50 dark:bg-brand-900/40 text-brand-700 dark:text-brand-300 text-[11px] font-bold">
-                            ${escapeHtml(deck.category || 'Chung')}
-                          </span>
-                          <span class="text-xs font-bold text-slate-500 dark:text-slate-400">
+                          <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="px-2.5 py-1 rounded-lg bg-brand-50 dark:bg-brand-900/40 text-brand-700 dark:text-brand-300 text-[11px] font-bold">
+                              ${escapeHtml(deck.category || 'Chung')}
+                            </span>
+                            ${deck.isSample ? `
+                              <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-[10px] font-bold">
+                                Đề mẫu
+                              </span>
+                            ` : `
+                              <span class="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                ☁ Đã lưu
+                              </span>
+                            `}
+                          </div>
+                          <span class="text-xs font-bold text-slate-500 dark:text-slate-400 shrink-0">
                             ${qCount} câu hỏi
                           </span>
                         </div>
@@ -778,14 +1336,16 @@
                             onclick="openEditDeckByIndex(${dIdx})"
                             class="px-2.5 py-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
                           >
-                            Sửa đề
+                            ${deck.isSample ? 'Sao chép & Sửa' : 'Sửa đề'}
                           </button>
-                          <button
-                            onclick="confirmDeleteDeckByIndex(${dIdx})"
-                            class="px-2.5 py-1 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold transition-colors"
-                          >
-                            Xóa
-                          </button>
+                          ${!deck.isSample ? `
+                            <button
+                              onclick="confirmDeleteDeckByIndex(${dIdx})"
+                              class="px-2.5 py-1 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold transition-colors"
+                            >
+                              Xóa
+                            </button>
+                          ` : ''}
                         </div>
                       </div>
                     </article>
@@ -862,14 +1422,23 @@
       `);
     }
 
-    function executeDeleteDeck(deckId) {
-      state.decks = state.decks.filter(d => d.id !== deckId);
+    async function executeDeleteDeck(deckId) {
+      state.userDecks = state.userDecks.filter(d => d.id !== deckId);
       delete state.stats[deckId];
-      saveDecks();
-      saveStats();
+      rebuildMergedDecks();
+      saveLocalFallbackData();
       closeModal();
-      showToast('Đã xóa bộ đề thành công.', 'info');
       render();
+
+      if (db && state.auth.user) {
+        try {
+          await deleteDoc(doc(db, 'artifacts', appId, 'users', state.auth.user.uid, 'decks', deckId));
+          await deleteDoc(doc(db, 'artifacts', appId, 'users', state.auth.user.uid, 'stats', deckId));
+        } catch (err) {
+          console.error('Lỗi xóa bộ đề trên đám mây:', err);
+        }
+      }
+      showToast('Đã xóa bộ đề thành công.', 'info');
     }
 
     /**
@@ -1264,7 +1833,7 @@
       if (!quiz || quiz.submitted) return;
       const q = quiz.questions[quiz.currentIndex];
       if (quiz.mode === 'practice' && q.userAnswerIndex !== null) {
-        return; // Trong chế độ Ôn tập, khóa đáp án sau khi đã chọn để hiển thị giải thích
+        return;
       }
       q.userAnswerIndex = optionIdx;
       render();
@@ -1336,20 +1905,24 @@
       const score10 = Number(((correctCount / total) * 10).toFixed(1));
       const percent = Math.round((correctCount / total) * 100);
 
-      // Cập nhật điểm cao nhất vào localStorage
+      // Cập nhật điểm cao nhất lên đám mây
       const prev = state.stats[quiz.deckId];
+      let nextStat;
       if (!prev || score10 >= prev.bestScore10) {
-        state.stats[quiz.deckId] = {
+        nextStat = {
           bestScore10: score10,
           bestPercent: percent,
           attempts: (prev ? prev.attempts : 0) + 1,
           lastPlayed: new Date().toISOString()
         };
       } else {
-        state.stats[quiz.deckId].attempts += 1;
-        state.stats[quiz.deckId].lastPlayed = new Date().toISOString();
+        nextStat = {
+          ...prev,
+          attempts: prev.attempts + 1,
+          lastPlayed: new Date().toISOString()
+        };
       }
-      saveStats();
+      saveStatToCloud(quiz.deckId, nextStat);
 
       state.resultFilter = 'all';
       state.view = 'result';
@@ -1588,7 +2161,13 @@
     function openEditDeckEditor(deckId) {
       const deck = state.decks.find(d => d.id === deckId);
       if (!deck) return;
-      state.editorDeck = JSON.parse(JSON.stringify(deck));
+      const cloned = JSON.parse(JSON.stringify(deck));
+      if (deck.isSample) {
+        cloned.id = null;
+        cloned.isSample = false;
+        cloned.title = `${cloned.title} (Bản sao)`;
+      }
+      state.editorDeck = cloned;
       state.view = 'editor';
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1769,7 +2348,7 @@
       render();
     }
 
-    function saveEditorDeck() {
+    async function saveEditorDeck() {
       const ed = state.editorDeck;
       if (!ed) return;
       if (!ed.title.trim()) {
@@ -1783,11 +2362,13 @@
         return;
       }
 
+      const existingDeck = ed.id ? state.userDecks.find(d => d.id === ed.id) : null;
       const cleanDeck = {
         id: ed.id || generateId('deck'),
         title: ed.title.trim(),
         category: (ed.category || 'Chung').trim(),
         description: (ed.description || '').trim(),
+        createdAt: existingDeck ? existingDeck.createdAt : Date.now(),
         questions: validQuestions.map(q => ({
           id: q.id || generateId('q'),
           question: q.question.trim(),
@@ -1797,19 +2378,12 @@
         }))
       };
 
-      if (ed.id) {
-        const idx = state.decks.findIndex(d => d.id === ed.id);
-        if (idx !== -1) {
-          state.decks[idx] = cleanDeck;
-        } else {
-          state.decks.unshift(cleanDeck);
-        }
+      await saveDeckToCloud(cleanDeck);
+      if (isNamedAccountUser()) {
+        showToast(`Đã lưu bộ đề "${cleanDeck.title}" lên tài khoản của bạn!`, 'success');
       } else {
-        state.decks.unshift(cleanDeck);
+        showToast(`Đã lưu bộ đề "${cleanDeck.title}". Hãy đăng ký tài khoản để giữ bài vĩnh viễn!`, 'success');
       }
-
-      saveDecks();
-      showToast(`Đã lưu bộ đề "${cleanDeck.title}" (${cleanDeck.questions.length} câu)!`, 'success');
       goHome();
     }
 
@@ -1856,7 +2430,7 @@
         let added = 0;
         for (const item of parsed) {
           if (item && item.title && Array.isArray(item.questions) && item.questions.length > 0) {
-            state.decks.unshift({
+            await saveDeckToCloud({
               id: generateId('deck'),
               title: String(item.title),
               category: String(item.category || 'Nhập từ JSON'),
@@ -1875,7 +2449,6 @@
         if (added === 0) {
           throw new Error('Không tìm thấy bộ đề hợp lệ trong file JSON.');
         }
-        saveDecks();
         showToast(`Đã nhập thành công ${added} bộ đề từ JSON!`, 'success');
         render();
       } catch (err) {
@@ -2115,7 +2688,6 @@
         const line = entry.text;
         if (!line) continue;
 
-        // 1. Tiêu đề hành chính đầu/cuối trang
         if (isNoiseMetadataLine(line)) {
           if (fsmState !== 'IN_ANSWER_KEY') {
             finalizeCurrentQuestion();
@@ -2124,7 +2696,6 @@
           continue;
         }
 
-        // 2. Khu vực bảng đáp án cuối file
         if (isAnswerKeySectionHeader(line)) {
           finalizeCurrentQuestion();
           fsmState = 'IN_ANSWER_KEY';
@@ -2136,14 +2707,12 @@
           continue;
         }
 
-        // 3. Tiêu đề Phần / Chương / Chủ đề / Mục / La Mã / IN HOA
         if (opts.filterHeaders && isSectionHeaderLine(line)) {
           finalizeCurrentQuestion();
           fsmState = 'IDLE';
           continue;
         }
 
-        // 4. Dòng danh sách đáp án rút gọn nằm ngang ("1. A  2. B  3. C  4. D")
         const inlinePairs = extractInlineAnswerKeyPairs(line);
         if (inlinePairs.length >= 3 && !/^[A-Da-d][.)]\s/.test(line)) {
           finalizeCurrentQuestion();
@@ -2152,7 +2721,6 @@
           continue;
         }
 
-        // 5. Bắt đầu câu hỏi mới
         const qStart = matchQuestionStart(line, fsmState, currentQ);
         if (qStart) {
           finalizeCurrentQuestion();
@@ -2167,7 +2735,6 @@
           continue;
         }
 
-        // 6. Dòng Đáp án ("Đáp án: B", "Đáp án đúng: C - Vì...")
         if (currentQ) {
           const ansParsed = matchAnswerLine(line);
           if (ansParsed) {
@@ -2182,7 +2749,6 @@
           }
         }
 
-        // 7. Từ khóa bắt đầu giải thích ("Giải thích:", "Lời giải:", "Hướng dẫn giải:")
         if (currentQ) {
           const expParsed = matchExplanationStart(line);
           if (expParsed !== null) {
@@ -2196,7 +2762,6 @@
           }
         }
 
-        // 8. Nối tiếp nội dung giải thích nhiều dòng
         if (fsmState === 'IN_EXPLANATION' && currentQ) {
           currentQ.explanation = currentQ.explanation
             ? `${currentQ.explanation}\n${line}`
@@ -2204,7 +2769,6 @@
           continue;
         }
 
-        // 9. Các phương án A, B, C, D
         if (currentQ && (fsmState === 'IN_QUESTION' || fsmState === 'IN_OPTIONS')) {
           const parsedOpts = extractOptionsFromLine(entry, opts.detectFormatting);
           if (parsedOpts.length > 0) {
@@ -2218,7 +2782,6 @@
           }
         }
 
-        // 10. Nối dòng câu hỏi / phương án / câu không đánh số
         if (fsmState === 'IN_QUESTION' && currentQ) {
           currentQ.question = currentQ.question ? `${currentQ.question}\n${line}` : line;
         } else if (fsmState === 'IN_OPTIONS' && currentQ && currentQ.options.length > 0) {
@@ -3111,7 +3674,7 @@
       render();
     }
 
-    function finalizeWordImportDeck(nextAction) {
+    async function finalizeWordImportDeck(nextAction) {
       const wi = state.wordImport;
       if (!wi.questions || wi.questions.length === 0) {
         showToast('Chưa có câu hỏi nào để lưu!', 'warning');
@@ -3133,9 +3696,12 @@
         }))
       };
 
-      state.decks.unshift(newDeck);
-      saveDecks();
-      showToast(`Đã lưu bộ đề "${newDeck.title}" (${newDeck.questions.length} câu)!`, 'success');
+      await saveDeckToCloud(newDeck);
+      if (isNamedAccountUser()) {
+        showToast(`Đã lưu bộ đề "${newDeck.title}" lên tài khoản của bạn!`, 'success');
+      } else {
+        showToast(`Đã tạo bộ đề "${newDeck.title}". Đăng nhập/Đăng ký để lưu bài vĩnh viễn!`, 'success');
+      }
 
       if (nextAction === 'practice') {
         startQuiz(newDeck.id, 'practice', { shuffleQuestions: false, shuffleOptions: false, durationMinutes: 15 });
@@ -3263,7 +3829,6 @@
         const crc = computeCrc32(dataBytes);
         const size = dataBytes.length;
 
-        // Local File Header (30 bytes + name)
         const localHeader = new Uint8Array(30 + nameBytes.length);
         const lv = new DataView(localHeader.buffer);
         lv.setUint32(0, 0x04034b50, true);
@@ -3281,7 +3846,6 @@
 
         localParts.push(localHeader, dataBytes);
 
-        // Central Directory Header (46 bytes + name)
         const centralHeader = new Uint8Array(46 + nameBytes.length);
         const cv = new DataView(centralHeader.buffer);
         cv.setUint32(0, 0x02014b50, true);
@@ -3309,7 +3873,6 @@
 
       const centralDirSize = centralParts.reduce((sum, part) => sum + part.length, 0);
 
-      // End of Central Directory Record (22 bytes)
       const eocd = new Uint8Array(22);
       const ev = new DataView(eocd.buffer);
       ev.setUint32(0, 0x06054b50, true);
@@ -3365,9 +3928,70 @@
       }
     });
 
-    window.onload = function () {
+    // Xuất các biến & hàm cần thiết ra global window cho các sự kiện HTML inline
+    Object.assign(window, {
+      state,
+      render,
+      handleWordFileInputChange,
+      handleJsonFileImport,
+      navigateHomeWithCheck,
+      openWordImportView,
+      openCreateDeckEditor,
+      exportDecksJson,
+      triggerJsonImport,
+      toggleTheme,
+      downloadSampleDocx,
+      selectHomeCategory,
+      startQuizByIndex,
+      openExamSetupByIndex,
+      openEditDeckByIndex,
+      confirmDeleteDeckByIndex,
+      closeModal,
+      executeDeleteDeck,
+      confirmStartExam,
+      togglePracticeShuffle,
+      confirmSubmitQuiz,
+      toggleFlagCurrentQuestion,
+      selectQuizOption,
+      goToQuizQuestion,
+      submitQuiz,
+      retryWrongQuestions,
+      restartCurrentQuiz,
+      goHome,
+      setResultFilter,
+      saveEditorDeck,
+      removeEditorQuestion,
+      setEditorCorrectOption,
+      addEditorQuestion,
+      setWordImportTab,
+      handleWordZoneDragOver,
+      handleWordZoneDragLeave,
+      handleWordZoneDrop,
+      triggerWordFilePicker,
+      processDirectPastedTextInWordView,
+      toggleWordParserOption,
+      toggleWordFilterMissing,
+      addBlankWordQuestion,
+      finalizeWordImportDeck,
+      removeWordQuestion,
+      updateWordQuestionText,
+      setWordQuestionCorrect,
+      updateWordOptionText,
+      updateWordExplanation,
+      openAuthModal,
+      switchAuthModalTab,
+      handleAuthFormSubmit,
+      toggleAuthPasswordVisibility,
+      openProfileModal,
+      handleLogout,
+      copyUserIdToClipboard
+    });
+
+    window.onload = async function () {
       loadAppData();
+      renderHeaderAuthButton();
       render();
+      await initFirebaseAndAuth();
     };
   </script>
 </body>
